@@ -4,7 +4,7 @@
     {
       "name": "Keycap",
       "layers": [
-        {"name":"Orange Return inlay", "glass":false, "image-name-specializations":[{"value":"Return.png"},{"appearance":"dark","value":"Backlight.png"}]},
+        {"name":"Blood Return", "glass":false, "image-name-specializations":[{"value":"Return.png"},{"appearance":"dark","value":"Backlight.png"}]},
         {"name":"Dot display", "glass":false, "image-name-specializations":[{"value":"Meter.png"},{"appearance":"dark","value":"MeterDark.png"}]},
         {"name":"Shell", "glass":false, "image-name-specializations":[{"value":"Ivory.png"},{"appearance":"dark","value":"Graphite.png"}]}
       ],
