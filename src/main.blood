@@ -1,0 +1,158 @@
+namespace blood_launcher
+
+@derive(Copy, Eq)
+enum Win { Panel }
+
+fn load_text(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+}
+
+fn adopt_pulse(dir: str, home: str) needs { Mac, std.sys.Fs } {
+    if exists("$dir/clipboard") { return }
+    let pulse = "$home/Library/Application Support/Pulse"
+    for name in ["shortcut.txt", "animation.txt", "history.json", RECENT_FILE, "clipboard"] {
+        if exists("$pulse/$name") && !exists("$dir/$name") { let _ = Mac.clone("$pulse/$name", "$dir/$name") }
+    }
+}
+
+fn App.setup(mut s: App) needs { Mac, std.sys.Host } fails { std.sys.IoError } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let chosen = std.sys.Env.var("BLOOD_LAUNCHER_DATA_DIR") ?? ""
+    s.dir = if chosen.is_empty() { "$home/Library/Application Support/Blood Launcher" } else { chosen.clone() }
+    if !exists(s.dir) { std.sys.Fs.create_dir_mode(s.dir, 0o700)? }
+    if chosen.is_empty() { adopt_pulse(s.dir, home) }
+    let shortcut = load_text("${s.dir}/shortcut.txt").trim().clone()
+    if shortcut.is_empty() { std.sys.write_text("${s.dir}/shortcut.txt", "cmd+space\n")? } else { s.shortcut = move shortcut }
+    s.animation = animation_named(load_text("${s.dir}/animation.txt")) ?? HALO
+    s.search = Search.new(installed(home))
+    s.search.load("${s.dir}/history.json")
+    s.picker.load_recent(load_text("${s.dir}/$RECENT_FILE"))
+    s.store = Store.open("${s.dir}/clipboard")
+    s.share_state()
+    let _ = Mac.clips_watch(s.store.dir)
+}
+
+fn option(name: str) -> str needs { std.sys.Env } {
+    let args = std.os.args()
+    for i in 0..args.len() { if args[i] == name && i + 1 < args.len() { return args[i + 1].clone() } }
+    ""
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        let s = App { support: resource("") }
+        s.picker = Picker.load(load_text("${s.support}/emoji.tsv"))
+        s.now = wall_seconds()
+        let scene = option("--scene")
+        if scene.is_empty() {
+            s.setup() catch { std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Cannot open ${s.dir}")
+                return 1
+            } }
+        } else if !s.scene(scene) {
+            std.sys.Stdio.eprintln("Unknown scene: $scene")
+            return 2
+        } else if scene == "installed" {
+            s.search = Search.new(installed(std.sys.Env.var("HOME") ?? ""))
+            s.filter()
+        }
+        if s.demo {
+            if animation_named(option("--animation")) is .Some(animation) { s.animation = animation }
+            let percent = option("--progress")
+            let history = option("--history")
+            if !history.is_empty() {
+                s.store = Store.open(history)
+                s.filter()
+            }
+            if !percent.is_empty() { s.visibility = number(percent).to_f32() / 100.0 }
+        }
+        run(move s, option("--snap"))
+    }
+}
+
+fn run(move s: App, snap: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Host } {
+    let r = if s.demo { ui.app.Runner.open_headless<Win, Msg>(.Retina2x) } else { ui.app.Runner.open<Win, Msg>() }
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    for i in 0..FONTS.len { r.font(REGULAR + i.to_u8(), "${s.support}/${FONTS[i]}") }
+    let events = Mac.events()
+    let turns: u64 = 0
+    let steps = std.text.split_whitespace(option("--play"))
+    let played: u64 = 0
+    let settled: u64 = 0
+    while r.next(
+        mut s,
+        { s, mut sh =>
+            let (w, h) = s.size()
+            let (x, y) = s.origin()
+            sh.window_with(.Panel, "Blood Launcher", ui.app.WindowSpec {
+                kind: .FloatingPanel {
+                    size: ui.app.Size.new(w, h)
+                    origin: .Some(ui.app.Point.new(x, y))
+                    visible: !(s.phase is .Hidden)
+                }
+            })
+            sh.on_change { w => .Focus { on: w.focused } }
+            sh.on_quit(.Quit)
+            sh.fd(events, .Wake)
+            sh.every("purge", std.time.millis(60000), .Tick)
+            if s.insert_at > 0 { sh.at("insert", s.insert_at, .Wake) }
+            if s.moving() { sh.frame() }
+        },
+        { _, s, mut v => view(s, mut v) },
+        { mut s, move msg, mut cmds =>
+            s.update(move msg)
+            s.take_events()
+            if !(s.phase is .Hidden) {
+                if s.host != 0 { s.refresh() }
+                cmds.focus(query_key())
+            }
+        },
+    ) {
+        if s.host == 0 && r.window_handle(.Panel) != 0 {
+            s.host = r.window_handle(.Panel)
+            if Mac.draw_open(s.host) == 0 {
+                std.sys.Stdio.eprintln("Cannot start drawing")
+                return 1
+            }
+            let blank: [u8; 4] = [0; 4]
+            let _ = r.with_window(.Panel) { mut w =>
+                for n in 1u32..=2 { if ui.ExternalSlot.new(n) is .Some(slot) { let _ = w.upload_external(slot, blank, 1, 1, .Bgra8) } }
+            }
+            if !s.demo {
+                let _ = Mac.open(s.host)
+                s.register_shortcuts()
+                s.refresh_menu()
+            }
+        }
+        if s.host == 0 { continue }
+        if r.window(.Panel) is .Some(info) && info.scale != s.scale {
+            s.scale = info.scale
+            s.stale = true
+        }
+        if !s.demo { s.animate(Mac.now()) }
+        if s.stale && !(s.phase is .Hidden) { s.refresh() }
+        let p = s.canvas.panel
+        let _ = Mac.draw_frame(s.animation, s.visibility, p.x, p.y, p.w, p.h, if s.demo { 1 } else { 0 })
+        if s.moving() || turns == 0 { r.invalidate(.Panel) }
+        turns += 1
+        if s.demo {
+            r.invalidate(.Panel)
+            if turns == 1 && !steps.is_empty() { let _ = r.with_window(.Panel) { mut w => { let _ = w.post_event(ui.engine.EV_FOCUS, 0, 0, 0) } } }
+            if turns % 4 == 0 && played < steps.len() {
+                let _ = r.with_window(.Panel) { mut w => play(w, steps[played]) }
+                played += 1
+                settled = turns
+            }
+            if played == steps.len() && turns > settled + 4 {
+                let done = false
+                let _ = r.with_window(.Panel) { mut w => done = w.screenshot(snap) }
+                if !done { std.sys.Stdio.eprintln("Cannot save $snap") }
+                return if done { 0 } else { 1 }
+            }
+            r.wake_now()
+        }
+        if s.quit { r.request_quit() }
+    }
+    0
+}

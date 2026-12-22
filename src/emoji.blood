@@ -1,0 +1,156 @@
+namespace blood_launcher
+
+const COLUMNS: u64 = 10
+const RECENT_FILE: str = "recent-emoji.txt"
+
+pub struct Emoji { glyph: str, name: str, codes: Vec<str>, tones: Vec<str> }
+
+pub struct Picker {
+    catalog: Vec<Emoji> = []
+    lookup: std.Map<str, u64> = std.Map.new<str, u64>()
+    recent: Vec<str> = []
+    results: Vec<str> = []
+    recent_count: u64 = 0
+    selected: u64 = 0
+}
+
+fn Picker.load(text: str) -> Picker {
+    let p = Picker {}
+    for line in text.lines() {
+        let fields = line.split("\t")
+        if fields.len() < 4 { continue }
+        let index = p.catalog.len()
+        let tones = std.text.split_whitespace(fields[3])
+        p.lookup.insert(fields[0].clone(), index)
+        for tone in tones { p.lookup.insert(tone.clone(), index) }
+        p.catalog.push(Emoji { glyph: fields[0].clone(), name: fields[1].clone(), codes: std.text.split_whitespace(fields[2]), tones })
+    }
+    p
+}
+
+fn Picker.entry(p: Picker, glyph: str) -> Option<view Emoji> {
+    let .Some(index) = p.lookup.lookup(glyph) else { return .None }
+    p.catalog.get_view(index)
+}
+
+fn Picker.name(p: Picker, glyph: str) -> str {
+    let name = if p.entry(glyph) is .Some(e) { e.name.clone() } else { "" }
+    let .Some(e) = p.entry(glyph) else { return name }
+    for i in 0..e.tones.len() {
+        if i > 0 && e.tones[i] == glyph { return "$name: ${TONES[std.num.min(i - 1, 4)]}" }
+    }
+    name
+}
+
+const TONES: [str; 5] = ["light skin tone", "medium-light skin tone", "medium skin tone", "medium-dark skin tone", "dark skin tone"]
+
+fn Picker.has_tones(p: Picker, glyph: str) -> bool {
+    if p.entry(glyph) is .Some(e) { !e.tones.is_empty() } else { false }
+}
+
+fn Picker.remember(mut p: Picker, glyph: str) {
+    let next: Vec<str> = [glyph.clone()]
+    for old in p.recent {
+        if old != glyph && next.len() < COLUMNS { next.push(old.clone()) }
+    }
+    p.recent = move next
+}
+
+fn Picker.load_recent(mut p: Picker, text: str) {
+    for line in text.lines() {
+        if p.lookup.contains(line) && p.recent.len() < COLUMNS && !p.recent.contains(line) { p.recent.push(line.clone()) }
+    }
+}
+
+fn Picker.save(p: Picker, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$dir/$RECENT_FILE", std.bytes.of_str(std.text.join(p.recent, "\n")))?
+}
+
+fn Picker.current(p: Picker) -> Option<str> { p.results.get_cloned(p.selected) }
+
+fn Picker.filter(mut p: Picker, input: str) {
+    p.selected = 0
+    p.recent_count = 0
+    p.results.clear()
+    let query = std.text.lower(input.trim())
+    while query.starts_with(":") { query = query[1..query.len()].clone() }
+    while query.ends_with(":") { query = query[0..query.len() - 1].clone() }
+    if query.is_empty() {
+        for glyph in p.recent { p.results.push(glyph.clone()) }
+        p.recent_count = p.recent.len()
+        for e in p.catalog { if !p.recent.contains(e.glyph) { p.results.push(e.glyph.clone()) } }
+        return
+    }
+    if p.lookup.contains(query) {
+        p.results.push(query)
+        return
+    }
+    let terms = std.text.split_whitespace(query)
+    let ranked: Vec<Vec<str>> = [Vec.new<str>() for _ in 0..8]
+    for e in p.catalog {
+        let words = keywords(e.glyph)
+        let name = std.text.lower(e.name)
+        let all = true
+        for term in terms {
+            let found = name.contains(term) || words.contains(term)
+            for code in e.codes { if code.contains(term) { found = true } }
+            if !found { all = false; break }
+        }
+        if !all { continue }
+        let exact = name == query
+        let prefix = name.starts_with(query)
+        for code in e.codes {
+            if code == query { exact = true }
+            if code.starts_with(query) { prefix = true }
+        }
+        let rank = (if exact { 0 } else { 4 }) + (if prefix { 0 } else { 2 }) + (if p.recent.contains(e.glyph) { 0 } else { 1 })
+        ranked[rank].push(e.glyph.clone())
+    }
+    for group in ranked { for glyph in group { p.results.push(glyph.clone()) } }
+}
+
+fn Picker.cycle_tone(mut p: Picker) {
+    let .Some(glyph) = p.current() else { return }
+    let tones: Vec<str> = if p.entry(glyph) is .Some(e) { e.tones.clone() } else { [] }
+    if tones.is_empty() { return }
+    let next: u64 = 0
+    for i in 0..tones.len() { if tones[i] == glyph { next = (i + 1) % tones.len() } }
+    p.results[p.selected] = tones[next].clone()
+}
+
+fn Picker.vertical(p: Picker, down: bool) -> u64 {
+    let i = p.selected
+    let start = p.recent_count
+    let last = p.results.len() - 1
+    if !down {
+        if i < start { return i }
+        if i < start + COLUMNS && start > 0 { return std.num.min(i - start, start - 1) }
+        return if i < COLUMNS { i } else { i - COLUMNS }
+    }
+    if i < start { return std.num.min(start + i, last) }
+    if (i - start) / COLUMNS == (last - start) / COLUMNS { i } else { std.num.min(i + COLUMNS, last) }
+}
+
+fn Picker.rows(p: Picker) -> u64 { (p.results.len() - p.recent_count + COLUMNS - 1) / COLUMNS }
+
+const KEYWORDS: [(str, str); 12] = [
+    ("😂 🤣", "laugh lol haha funny happy cry"),
+    ("😀 😃 😄 😁 😊", "happy smile grin"),
+    ("😢 😭 😞 😔", "sad cry upset"),
+    ("❤️ 😍 🥰", "love"),
+    ("👍", "yes agree good like ok"),
+    ("👎", "no disagree dislike"),
+    ("🙏", "thank thanks please high five"),
+    ("🎉 🥳 🎊", "celebrate celebration congrats congratulations party"),
+    ("👋", "hello hi bye goodbye"),
+    ("👀", "look see watching"),
+    ("💯", "hundred perfect"),
+    ("💻 🧑‍💻 👨‍💻 👩‍💻", "code coder coding developer programming laptop"),
+]
+
+fn keywords(glyph: str) -> str {
+    for (glyphs, words) in KEYWORDS {
+        for one in glyphs.split(" ") { if one == glyph { return words.clone() } }
+    }
+    ""
+}

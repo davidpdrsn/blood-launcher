@@ -1,0 +1,242 @@
+namespace blood_launcher
+
+const CLIPS_WIDTH: f32 = 738.0
+const CLIPS_HEIGHT: f32 = 448.0
+const LIST_ROWS: f32 = 294.0
+const LIST_TOP: f32 = 152.0
+const FILE_ROW: f32 = 54.0
+const TEXT_LINE: f32 = 23.0
+const TEXT_WIDTH: f32 = 332.0
+const TEXT_HEIGHT: f32 = 186.0
+const PICTURE: Rect = Rect { x: 412.0, y: 133.0, w: 364.0, h: 218.0 }
+
+fn Canvas.text(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, value: str, size: f32, face: u8, ink: u32, cut: Cut = .End) {
+    c.label(Label { at: Rect.at(x, y, w, h), text: value.clone(), size, face, ink, cut })
+}
+
+fn Canvas.clips(mut c: Canvas, s: App) needs { Mac } {
+    c.panel = Rect.at(56.0, 45.0, CLIPS_WIDTH, CLIPS_HEIGHT)
+    c.field(s, CLIPS_WIDTH)
+    c.type_picker(s)
+    c.field_edge(CLIPS_WIDTH)
+    let body = Rect.at(56.0, 115.0, CLIPS_WIDTH, 378.0)
+    c.shell(body, 24.0)
+    if s.hits.is_empty() {
+        let title = "No matches"
+        let hint = "Try another search or type filter."
+        if s.store.clips.is_empty() && s.store.paused {
+            title = "Clipboard recording is paused"
+            hint = "Resume recording in the Blood Launcher menu bar menu."
+        } else if s.store.clips.is_empty() {
+            title = "Clipboard history is empty"
+            hint = "Copy text, an image or a file to see it here."
+        }
+        c.label(Label { at: Rect.at(56.0, 259.3, CLIPS_WIDTH, 21.3), text: title, size: 17.0, face: MEDIUM, ink: WHITE, side: .Center })
+        c.label(Label { at: Rect.at(56.0, 288.5, CLIPS_WIDTH, 16.3), text: hint, size: 13.0, ink: MUTED, side: .Center })
+    } else {
+        c.clip_list(s)
+        c.fill(Rect.at(394.0, 116.0, 0.5, 333.0), 0.0, PURE, 0.16)
+        c.preview(s, s.store.clips[s.hits[s.selected]])
+    }
+    c.clips_footer(s)
+    if s.menu is .Closed { return }
+    c.in_menu = true
+    c.popup(s)
+    c.in_menu = false
+}
+
+fn Canvas.type_picker(mut c: Canvas, s: App) {
+    let at = Rect.at(632.0, 61.0, 142.0, 32.0)
+    let white: f32 = 16777215.0
+    c.add(Shape { at, radius: 16.0, line: 0.75, alpha: 0.065, top: white, bottom: white, edge_top: white, edge_bottom: white, edge_alpha: 0.09 })
+    c.text(647.0, 61.0, 57.0, 32.0, s.kind.label(), 13.0, MEDIUM, SOFT)
+    c.keycap(713.0, 67.0, "⌘P")
+    c.picture(FIT, Rect.at(754.0, 72.5, 9.0, 9.0), 0.0, "svg:18:icons/chevron.svg")
+    c.area(Area { at, name: "Filter by type", msg: .Menu { menu: .Types }, radius: 16.0, glow: 0.048 })
+}
+
+fn Canvas.clip_list(mut c: Canvas, s: App) {
+    c.text(79.0, 122.0, 200.0, 30.0, if s.field.value.is_empty() { "RECENT" } else { "RESULTS" }, 11.0, MONO_MEDIUM, MUTED)
+    c.scroll(Rect.at(63.0, LIST_TOP, 324.0, LIST_ROWS))
+    let first = (s.scroll / ROW).to_u64()
+    for index in first..std.num.min(first + 9, s.hits.len()) {
+        c.clip_row(s, s.store.clips[s.hits[index]], index, Rect.at(63.0, LIST_TOP + index.to_f32() * ROW - s.scroll, 324.0, ROW))
+    }
+    c.window = 0
+}
+
+fn Canvas.clip_row(mut c: Canvas, s: App, clip: Clip, index: u64, at: Rect) {
+    let selected = index == s.selected
+    let title = clip.title()
+    if selected { c.fill(at, 16.0, 0x29292c) }
+    c.thumbnail(s, clip, Rect.at(at.x + 14.0, at.y + 8.0, 26.0, 26.0))
+    let when = age(clip.copied, s.now)
+    let width = when.len().to_f32() * 11.5 * MONO_ADVANCE
+    let right = at.x + at.w - 17.0 - width - 0.6
+    c.text(right, at.y, width + 4.0, at.h, when, 11.5, MONO, if selected { SOFT } else { MUTED }, .Never)
+    if clip.pinned {
+        right -= 29.0
+        c.picture(FIT, Rect.at(right, at.y + 13.0, 16.0, 16.0), 0.0, "svg:32:icons/pin.svg")
+    }
+    let left = at.x + 53.0
+    c.text(left, at.y, right - 13.0 - left, at.h, title, 14.5, if selected { MEDIUM } else { REGULAR }, if selected { WHITE } else { SOFT })
+    c.area(Area { at, name: title, msg: .Pick { index }, radius: 16.0, glow: if selected { 0.0 } else { 0.045 }, twice: true })
+}
+
+fn App.real_path(s: App, path: str) -> str {
+    if s.demo && path.starts_with("/Samples/") { "${s.support}/${file_name(path)}" } else { path.clone() }
+}
+
+fn Canvas.thumbnail(mut c: Canvas, s: App, clip: Clip, at: Rect) {
+    if clip.color() is .Some(rgb) {
+        let white: f32 = 16777215.0
+        c.add(Shape { at: Rect.centered(20.0, 20.0, at), radius: 6.0, line: 0.7, top: rgb.to_f32(), bottom: rgb.to_f32(), edge_top: white, edge_bottom: white, edge_alpha: 0.24 })
+        return
+    }
+    match clip.content {
+        .Image { preview, .. } => {
+            c.picture(FILL, Rect.centered(26.0, 20.0, at), 4.0, "file:728:$preview")
+            return
+        }
+        .Files { paths } => {
+            if paths.is_empty() { return }
+            if paths.len() == 1 {
+                c.picture(FIT, at, 0.0, "icon:192:${s.real_path(paths[0])}")
+                return
+            }
+            c.picture(FIT, Rect.at(at.x + 7.0, at.y, 21.0, 21.0), 0.0, "icon:192:${s.real_path(paths[1])}")
+            c.picture(FIT, Rect.at(at.x - 2.0, at.y + 4.0, 23.0, 23.0), 0.0, "icon:192:${s.real_path(paths[0])}")
+            return
+        }
+        .Text { .. } => {
+            if clip.kind is .Emails {
+                c.picture(FIT, Rect.centered(23.0, 23.0, at), 0.0, "svg:46:icons/envelope.svg")
+                return
+            }
+        }
+    }
+    if clip.app.is_empty() {
+        c.label(Label { at, text: "Aa", size: 14.0, face: MEDIUM, ink: SOFT, side: .Center, cut: .Never })
+    } else {
+        c.picture(FIT, at, 0.0, "icon:52:${clip.app}")
+    }
+}
+
+const PICTURE_TYPES: [str; 11] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "heic", "pdf"]
+
+fn Canvas.show_picture(mut c: Canvas, s: App, spec: str, radius: f32) needs { Mac } {
+    if Mac.picture_state(spec, if s.demo { 1 } else { 0 }) == 2 {
+        c.label(Label { at: PICTURE, text: "Preview unavailable", size: 14.0, ink: MUTED, side: .Center })
+    } else {
+        c.picture(FIT, PICTURE, radius, spec)
+    }
+}
+
+fn Canvas.preview(mut c: Canvas, s: App, clip: Clip) needs { Mac } {
+    let title = clip.title()
+    let detail = ""
+    match clip.content {
+        .Image { name, preview, width, height, bytes } => {
+            c.show_picture(s, "file:728:$preview", 12.0)
+            let format = std.text.upper(extension(name))
+            detail = "$format  ·  $width × $height  ·  ${file_size(bytes)}"
+        }
+        .Files { paths } => {
+            if paths.len() == 1 {
+                let path = s.real_path(paths[0])
+                let kind = extension(path)
+                let shown = false
+                for one in PICTURE_TYPES { if one == kind { shown = true } }
+                c.show_picture(s, if shown { "file:728:$path" } else { "icon:436:$path" }, 2.0)
+                detail = paths[0].clone()
+            } else {
+                c.scroll(PICTURE)
+                for i in 0..paths.len() {
+                    let y = PICTURE.y + i.to_f32() * FILE_ROW - s.preview_scroll
+                    if y + FILE_ROW <= PICTURE.y || y >= PICTURE.y + PICTURE.h { continue }
+                    c.picture(FIT, Rect.at(412.0, y + 8.0, 38.0, 38.0), 0.0, "icon:192:${s.real_path(paths[i])}")
+                    c.text(461.0, y + 9.3, 315.0, 17.5, file_name(paths[i]), 14.0, MEDIUM, WHITE, .Middle)
+                    c.text(461.0, y + 29.8, 315.0, 15.0, paths[i], 12.0, REGULAR, MUTED, .Middle)
+                }
+                c.window = 0
+                detail = "Paste these files together"
+            }
+        }
+        .Text { value } => {
+            if clip.color() is .Some(rgb) {
+                c.fill(PICTURE, 12.0, rgb)
+                detail = "RGB  ·  ${rgb / 65536}  ·  ${rgb / 256 % 256}  ·  ${rgb % 256}"
+            } else {
+                title = match clip.kind { .Links => "Link", .Emails => "Email address", _ => "Text" }
+                let count = chars_before(value, value.len())
+                detail = if count == 1 { "1 character" } else { "$count characters in preview" }
+                c.fill(PICTURE, 12.0, PURE, 0.05)
+                c.scroll(Rect.at(428.0, 149.0, TEXT_WIDTH, TEXT_HEIGHT))
+                let first = (s.preview_scroll / TEXT_LINE).to_u64()
+                for line in first..std.num.min(first + 10, s.lines.len()) {
+                    let from: u64 = if line == 0 { 0 } else { s.lines[line - 1].to_u64() }
+                    let text = value[from..s.lines[line].to_u64()].trim_end()
+                    c.text(428.0, 149.0 + line.to_f32() * TEXT_LINE - s.preview_scroll, TEXT_WIDTH + 20.0, TEXT_LINE, text.replace("\t", "    "), 16.0, REGULAR, WHITE, .Never)
+                }
+                c.window = 0
+            }
+        }
+    }
+    c.text(414.0, 367.0, 360.0, 21.3, title, 17.0, MEDIUM, WHITE, .Middle)
+    c.text(414.0, 393.0, 360.0, 16.3, detail, 13.0, REGULAR, SOFT, .Middle)
+    let left: f32 = 412.0
+    if !clip.app.is_empty() {
+        c.picture(FIT, Rect.at(412.0, 416.0, 22.0, 22.0), 0.0, "icon:52:${clip.app}")
+        left = 440.0
+    }
+    let when = age(clip.copied, s.now)
+    let ago = if when == "Now" { "just now" } else { "$when ago" }
+    let from = if clip.source.is_empty() { "" } else { "from ${clip.source} " }
+    c.text(left, 416.0, 776.0 - left, 22.0, "Copied $from$ago", 12.0, REGULAR, MUTED)
+}
+
+fn Canvas.clips_footer(mut c: Canvas, s: App) {
+    c.fill(Rect.at(57.0, 449.0, 736.0, 0.5), 0.0, PURE, 0.17)
+    let count = s.hits.len()
+    let error = if s.error.is_empty() { s.store.error.clone() } else { s.error.clone() }
+    let summary = if !error.is_empty() { error.clone() } else if count == 1 { "1 entry" } else { "$count entries" }
+    c.text(77.0, 449.0, 542.5, 44.0, summary, 12.0, REGULAR, if error.is_empty() { MUTED } else { ORANGE })
+    if count == 0 { return }
+    let actions = Rect.at(619.5, 455.0, 98.0, 32.0)
+    c.text(626.9, 455.0, 60.0, 32.0, "Actions", 12.0, MEDIUM, SOFT, .Never)
+    c.keycap(677.7, 461.0, "⌘K")
+    c.area(Area { at: actions, name: "Actions", msg: .Menu { menu: .Actions }, radius: 10.0, glow: 0.08 })
+    c.fill(Rect.at(717.5, 464.0, 0.5, 14.0), 0.0, PURE, 0.22)
+    c.text(725.8, 455.0, 40.0, 32.0, "Paste", 12.0, MEDIUM, WHITE, .Never)
+    c.arrow(764.2, 464.0, WHITE)
+    c.area(Area { at: Rect.at(718.0, 455.0, 70.0, 32.0), name: "Paste", msg: .Run { action: .Paste }, radius: 10.0, glow: 0.08 })
+}
+
+fn Canvas.popup(mut c: Canvas, s: App) {
+    if s.menu is .Types {
+        let at = Rect.at(592.0, 99.0, 182.0, 250.0)
+        c.shell(at, 17.0)
+        for i in 0..KINDS.len { c.choice(s, i, Rect.at(598.0, 105.0 + i.to_f32() * 34.0, 170.0, 34.0), KINDS[i].label(), if KINDS[i] == s.kind { "✓" } else { "" }) }
+        return
+    }
+    let actions = s.clip_actions()
+    let heading: f32 = if s.menu is .ConfirmClear { 36.0 } else { 0.0 }
+    let height = 12.0 + actions.len().to_f32() * 34.0 + heading
+    let at = Rect.at(538.0, 45.0 + CLIPS_HEIGHT - 48.0 - height, 246.0, height)
+    c.shell(at, 17.0)
+    if s.menu is .ConfirmClear { c.text(556.0, at.y + 6.0, 220.0, 36.0, "Clear clipboard history?", 14.0, MEDIUM, WHITE) }
+    let pinned = if s.current_clip() is .Some(clip) { clip.pinned } else { false }
+    for i in 0..actions.len() {
+        c.choice(s, i, Rect.at(544.0, at.y + 6.0 + heading + i.to_f32() * 34.0, 234.0, 34.0), actions[i].label(pinned), actions[i].shortcut())
+    }
+}
+
+fn Canvas.choice(mut c: Canvas, s: App, index: u64, at: Rect, title: str, shortcut: str) {
+    let selected = index == s.highlight
+    if selected { c.fill(at, 11.0, 0x303033) }
+    c.text(at.x + 12.0, at.y, at.w - 24.0, at.h, title, 14.0, REGULAR, if selected { WHITE } else { SOFT })
+    if !shortcut.is_empty() {
+        c.label(Label { at: Rect.at(at.x + 12.0, at.y, at.w - 24.0, at.h), text: shortcut.clone(), size: 13.0, face: MEDIUM, ink: if selected { ORANGE } else { MUTED }, side: .Right, cut: .Never })
+    }
+    c.area(Area { at, name: title.clone(), msg: .Choose { index }, radius: 11.0, glow: if s.menu is .ConfirmClear && !selected { 0.08 } else { 0.0 }, point: if s.menu is .ConfirmClear { .None } else { .Some(index) } })
+}

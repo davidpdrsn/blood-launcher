@@ -1,0 +1,190 @@
+namespace blood_launcher
+
+@derive(Copy)
+pub struct Rect { x: f32, y: f32, w: f32, h: f32 }
+
+fn Rect.at(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+
+fn Rect.centered(w: f32, h: f32, around: Rect) -> Rect {
+    Rect { x: around.x + (around.w - w) * 0.5, y: around.y + (around.h - h) * 0.5, w, h }
+}
+
+const BOX: f32 = 0.0
+const MATRIX: f32 = 1.0
+const FIT: f32 = 2.0
+const FILL: f32 = 3.0
+const SHADOW: f32 = 4.0
+
+@derive(Copy)
+pub struct Shape {
+    kind: f32 = 0.0
+    at: Rect
+    radius: f32 = 0.0
+    line: f32 = 0.0
+    alpha: f32 = 1.0
+    top: f32 = 0.0
+    bottom: f32 = 0.0
+    edge_top: f32 = 0.0
+    edge_bottom: f32 = 0.0
+    edge_alpha: f32 = 1.0
+    turn: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+pub enum Side { Left, Center, Right }
+
+@derive(Copy, Eq)
+pub enum Cut { Never, End, Middle }
+
+pub struct Label {
+    at: Rect
+    text: str
+    size: f32
+    face: u8 = 16
+    ink: u32
+    side: Side = .Left
+    cut: Cut = .End
+    window: u64 = 0
+}
+
+pub struct Area {
+    at: Rect
+    name: str
+    msg: Msg
+    radius: f32 = 0.0
+    glow: f32 = 0.0
+    twice: bool = false
+    point: Option<u64> = .None
+    window: u64 = 0
+}
+
+pub struct Layer {
+    shapes: Vec<f32> = []
+    pictures: Vec<str> = []
+    labels: Vec<Label> = []
+    areas: Vec<Area> = []
+}
+
+pub struct Canvas {
+    base: Layer = Layer {}
+    menu: Layer = Layer {}
+    in_menu: bool = false
+    matrix: Vec<u32> = []
+    windows: Vec<Rect> = []
+    window: u64 = 0
+    panel: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+fn Canvas.add(mut c: Canvas, s: Shape) {
+    let cut = if c.window == 0 { Rect.at(0.0, 0.0, 0.0, 0.0) } else { c.windows[c.window - 1] }
+    let record = [
+        s.kind, s.at.x, s.at.y, s.at.w, s.at.h, s.radius, s.line, s.alpha, s.top, s.bottom, s.edge_top, s.edge_bottom,
+        cut.x, cut.y, cut.w, cut.h, s.edge_alpha, s.turn,
+    ]
+    for value in record { if c.in_menu { c.menu.shapes.push(value) } else { c.base.shapes.push(value) } }
+}
+
+fn Canvas.fill(mut c: Canvas, at: Rect, radius: f32, rgb: u32, alpha: f32 = 1.0) {
+    c.add(Shape { at, radius, alpha, top: rgb.to_f32(), bottom: rgb.to_f32() })
+}
+
+fn Canvas.picture(mut c: Canvas, kind: f32, at: Rect, radius: f32, spec: str) {
+    let index = if c.in_menu { c.menu.pictures.len() } else { c.base.pictures.len() }
+    if c.in_menu { c.menu.pictures.push(spec.clone()) } else { c.base.pictures.push(spec.clone()) }
+    c.add(Shape { kind, at, radius, top: index.to_f32() })
+}
+
+fn Canvas.label(mut c: Canvas, move label: Label) {
+    label.window = c.window
+    if c.in_menu { c.menu.labels.push(move label) } else { c.base.labels.push(move label) }
+}
+
+fn Canvas.area(mut c: Canvas, move area: Area) {
+    area.window = c.window
+    if c.in_menu { c.menu.areas.push(move area) } else { c.base.areas.push(move area) }
+}
+
+fn Canvas.scroll(mut c: Canvas, at: Rect) {
+    c.windows.push(at)
+    c.window = c.windows.len()
+}
+
+const REGULAR: u8 = 16
+const MEDIUM: u8 = 17
+const SEMIBOLD: u8 = 18
+const MONO: u8 = 19
+const MONO_MEDIUM: u8 = 20
+const MONO_ADVANCE: f32 = 0.6
+
+const WHITE: u32 = 0xfffdf8
+const SOFT: u32 = 0xc3c3c6
+const MUTED: u32 = 0x99999f
+const ORANGE: u32 = 0xff773f
+const QUIET: u32 = 0xc5c5c7
+const PURE: u32 = 0xffffff
+
+const FIELD_HEIGHT: f32 = 64.0
+const GAP: f32 = 6.0
+const SHADOW_Y: f32 = 11.0
+
+fn Canvas.shell(mut c: Canvas, at: Rect, radius: f32) {
+    for (dy, line, alpha) in [(1.0f32, 2.0f32, 0.85f32), (5.0, 10.0, 0.38), (11.0, 31.0, 0.45)] {
+        c.add(Shape { kind: SHADOW, at: Rect { y: at.y + dy, ..at }, radius, line, alpha })
+    }
+    c.add(Shape { at, radius, line: 0.9, top: 1513241.0, bottom: 460552.0, edge_top: 7829369.0, edge_bottom: 3355445.0 })
+}
+
+fn Canvas.arrow(mut c: Canvas, x: f32, y: f32, ink: u32) {
+    let color = ink.to_f32()
+    c.fill(Rect.at(x + 13.0, y + 2.0, 1.4, 8.0), 0.7, ink)
+    c.fill(Rect.at(x + 2.0, y + 8.6, 12.0, 1.4), 0.7, ink)
+    c.add(Shape { at: Rect.at(x + 1.0, y + 6.8, 6.0, 1.4), radius: 0.7, top: color, bottom: color, turn: -0.7853982 })
+    c.add(Shape { at: Rect.at(x + 1.0, y + 10.4, 6.0, 1.4), radius: 0.7, top: color, bottom: color, turn: 0.7853982 })
+}
+
+fn Canvas.keycap(mut c: Canvas, x: f32, y: f32, keys: str) {
+    let at = Rect.at(x, y, 32.0, 20.0)
+    c.add(Shape { at, radius: 5.0, line: 0.6, alpha: 0.085, top: 16777215.0, bottom: 16777215.0, edge_top: 16777215.0, edge_bottom: 16777215.0, edge_alpha: 0.095 })
+    c.label(Label { at, text: keys.clone(), size: 12.0, face: MEDIUM, ink: SOFT, side: .Center, cut: .Never })
+}
+
+const CELLS: u64 = 20
+
+fn placeholder(mode: Mode) -> str {
+    match mode { .Launcher => "Search", .Clipboard => "Search clipboard", .Emoji => "Search emoji" }
+}
+
+fn Canvas.field(mut c: Canvas, s: App, width: f32) {
+    let at = Rect.at(c.panel.x, c.panel.y, width, FIELD_HEIGHT)
+    c.shell(at, 32.0)
+    if s.on_matrix() {
+        let empty = s.field.value.is_empty()
+        let text = if empty { placeholder(s.mode) } else { s.field.value.clone() }
+        let caret = if empty { text.len() } else { chars_before(text, s.field.selection.caret) }
+        let anchor = if empty { caret } else { chars_before(text, s.field.selection.anchor) }
+        let offset = less(caret, CELLS)
+        c.matrix.push((if empty { 1u32 } else { 0u32 }) + (if s.mode is .Clipboard { 2u32 } else { 0u32 }))
+        c.matrix.push((caret - offset).to_u32())
+        c.matrix.push(((anchor + 4294967296 - offset) % 4294967296).to_u32())
+        let index: u64 = 0
+        for ch in text.chars() {
+            if index >= offset && index < offset + CELLS {
+                for pair in 0..3 { c.matrix.push(glyph_pair(ch, pair)) }
+            }
+            index += 1
+        }
+        while c.matrix.len() < 63 { c.matrix.push(0) }
+        c.add(Shape { kind: MATRIX, at, alpha: s.flash })
+    }
+}
+
+fn Canvas.field_edge(mut c: Canvas, width: f32) {
+    c.add(Shape { at: Rect.at(c.panel.x, c.panel.y, width, FIELD_HEIGHT), radius: 32.0, line: 0.9, alpha: 0.0, edge_top: 7566197.0, edge_bottom: 3750203.0 })
+}
+
+fn chars_before(text: str, at: u64) -> u64 {
+    let count: u64 = 0
+    let head: view str = text[0..std.num.min(at, text.len())]
+    for _ in head.chars() { count += 1 }
+    count
+}

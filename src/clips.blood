@@ -1,0 +1,176 @@
+namespace blood_launcher
+
+@derive(Copy, Eq)
+pub enum Kind { All, Text, Images, Files, Links, Emails, Colors }
+
+const KINDS: [Kind; 7] = [.All, .Text, .Images, .Files, .Links, .Emails, .Colors]
+
+fn Kind.label(k: Kind) -> str {
+    match k {
+        .All => "All types",
+        .Text => "Text",
+        .Images => "Images",
+        .Files => "Files",
+        .Links => "Links",
+        .Emails => "Emails",
+        .Colors => "Colors",
+    }
+}
+
+pub enum Content {
+    Text { value: str }
+    Image { name: str, preview: str, width: u64, height: u64, bytes: u64 }
+    Files { paths: Vec<str> }
+}
+
+pub struct Clip {
+    id: str
+    copied: u64
+    nanos: u64 = 0
+    source: str
+    app: str = ""
+    pinned: bool = false
+    ocr: str = ""
+    content: Content
+    long_text: bool = false
+    kind: Kind = .All
+    haystack: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum ClipMenu { Closed, Types, Actions, ConfirmClear }
+
+@derive(Copy, Eq)
+pub enum ClipAction { Paste, Plain, Copy, CopyText, Pin, Delete, Clear, Cancel, Confirm }
+
+fn ClipAction.label(a: ClipAction, pinned: bool) -> str {
+    match a {
+        .Paste => "Paste",
+        .Plain => "Paste as Plain Text",
+        .Copy => "Copy to Clipboard",
+        .CopyText => "Copy Text from Image",
+        .Pin => if pinned { "Unpin Entry" } else { "Pin Entry" },
+        .Delete => "Delete Entry",
+        .Clear => "Clear History…",
+        .Cancel => "Cancel",
+        .Confirm => "Delete All Entries",
+    }
+}
+
+fn ClipAction.shortcut(a: ClipAction) -> str {
+    match a {
+        .Paste => "↩",
+        .Plain => "⇧↩",
+        .Copy => "⌘↩",
+        .Pin => "⌘.",
+        .Delete => "⌘⌫",
+        _ => "",
+    }
+}
+
+fn has_space(text: str) -> bool {
+    for c in text.chars() { if is_space(c) { return true } }
+    false
+}
+
+fn is_space(c: u32) -> bool {
+    c == ' ' || (c >= 9 && c <= 13) || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+fn hex_digit(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u32()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 'a').to_u32() + 10) }
+    if b >= 'A' && b <= 'F' { return .Some((b - 'A').to_u32() + 10) }
+    .None
+}
+
+fn color_of(value: str) -> Option<u32> {
+    let text = value.trim()
+    if !text.starts_with("#") || (text.len() != 4 && text.len() != 7) { return .None }
+    let rgb: u32 = 0
+    for i in 1..text.len() {
+        let .Some(digit) = hex_digit(text.byte(i)) else { return .None }
+        rgb = if text.len() == 4 { rgb * 256 + digit * 17 } else { rgb * 16 + digit }
+    }
+    .Some(rgb)
+}
+
+fn Clip.color(c: Clip) -> Option<u32> {
+    match c.content { .Text { value } => color_of(value), _ => .None }
+}
+
+fn Content.kind(c: Content) -> Kind {
+    match c {
+        .Files { .. } => .Files,
+        .Image { .. } => .Images,
+        .Text { value } => {
+            let text = value.trim()
+            if has_space(text) { return .Text }
+            if color_of(text) is .Some(_) { return .Colors }
+            if text.starts_with("https://") || text.starts_with("http://") { return .Links }
+            let parts = text.split("@")
+            if parts.len() == 2 && !parts[0].is_empty() && parts[1].contains(".") { return .Emails }
+            .Text
+        }
+    }
+}
+
+fn Clip.title(c: Clip) -> str {
+    match c.content {
+        .Text { value } => {
+            let text = value.trim()
+            let out = ""
+            let count: u64 = 0
+            let from: u64 = if text.starts_with("https://") { 8 } else { 0 }
+            let tail: view str = text[from..text.len()]
+            for ch in tail.chars() {
+                if count == 120 { break }
+                count += 1
+                std.text.push_scalar(mut out, if is_space(ch) { ' ' } else { ch })
+            }
+            out
+        }
+        .Image { name, .. } => name.clone(),
+        .Files { paths } => if paths.len() == 1 { file_name(paths[0]) } else { "${paths.len()} files" },
+    }
+}
+
+fn Clip.index(mut c: Clip) {
+    c.kind = c.content.kind()
+    let value = match c.content {
+        .Text { value } => value.clone(),
+        .Image { name, .. } => name.clone(),
+        .Files { paths } => std.text.join(paths, "\n"),
+    }
+    c.haystack = std.text.lower("${c.source}\n${c.kind.label()}\n${c.ocr}\n$value")
+}
+
+fn age(copied: u64, now: u64) -> str {
+    let elapsed = less(now, copied)
+    if elapsed < 60 { return "Now" }
+    if elapsed < 3600 { return "${elapsed / 60}m" }
+    if elapsed < 86400 { return "${elapsed / 3600}h" }
+    "${elapsed / 86400}d"
+}
+
+fn file_size(bytes: u64) -> str {
+    if bytes < 1000 { return "$bytes B" }
+    let unit: u64 = if bytes < 1_000_000 { 1000 } else { 1_000_000 }
+    let tenths = (bytes * 10 + unit / 2) / unit
+    "${tenths / 10}.${tenths % 10} ${if unit == 1000 { "KB" } else { "MB" }}"
+}
+
+fn matching(clips: Vec<Clip>, kind: Kind, input: str) -> Vec<u64> {
+    let words = std.text.split_whitespace(std.text.lower(input))
+    let pinned: Vec<u64> = []
+    let others: Vec<u64> = []
+    for i in 0..clips.len() {
+        if !(kind is .All) && clips[i].kind != kind { continue }
+        let all = true
+        for word in words { if !clips[i].haystack.contains(word) { all = false; break } }
+        if !all { continue }
+        if clips[i].pinned { pinned.push(i) } else { others.push(i) }
+    }
+    for i in others { pinned.push(i) }
+    pinned
+}

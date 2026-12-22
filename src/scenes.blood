@@ -1,0 +1,69 @@
+namespace blood_launcher
+
+const SCENES: [str; 18] = [
+    "empty", "apps", "installed", "long", "no-match", "window", "appearance", "screen-saver", "sleep", "emoji", "emoji-search", "emoji-empty",
+    "clipboard", "clipboard-pdf", "clipboard-files", "clipboard-actions", "clipboard-types", "clipboard-empty",
+]
+
+fn App.demo(mut s: App) {
+    s.demo = true
+    let slack = "/Applications/Slack.app"
+    s.search = Search.new([slack.clone(), "/Applications/Spotify.app", "/Applications/Safari.app"])
+    s.search.remember("s", .App { path: slack })
+    s.picker.recent = ["😂", "❤️", "👍", "🔥", "🙏", "✨", "🎉", "👀", "🙌", "😍"]
+}
+
+fn App.fixtures(mut s: App) {
+    let finder = "/System/Library/CoreServices/Finder.app"
+    let now = s.now
+    s.store.clips = [
+        fixture(now, 0, 0, "/System/Applications/Preview.app", .Image { name: "Dunes.png", preview: "${s.support}/Dunes.png", width: 2400, height: 1440, bytes: 1_800_000 }),
+        fixture(now, 1, 2, finder, .Files { paths: ["/Samples/Field notes.pdf"] }),
+        fixture(now, 2, 5, finder, .Files { paths: ["/Samples/Field notes.pdf", "/Samples/Dunes.png", "/Samples/demo.json"] }),
+        fixture(now, 3, 8, "/Applications/Slack.app", .Text { value: "Use the sunset version for Friday's demo. I'll bring the prints." }),
+        fixture(now, 4, 16, "/System/Cryptexes/App/System/Applications/Safari.app", .Text { value: "https://github.com/anomalyco/rune" }),
+        fixture(now, 5, 24, "/System/Applications/Utilities/Digital Color Meter.app", .Text { value: "#FF723E" }),
+        fixture(now, 6, 60, "/System/Applications/Mail.app", .Text { value: "studio@example.com" }),
+    ]
+}
+
+fn fixture(now: u64, id: u64, minutes: u64, app: str, move content: Content) -> Clip {
+    let clip = Clip { id: "$id", copied: now - minutes * 60, source: file_stem(app), app: app.clone(), content: move content }
+    clip.index()
+    clip
+}
+
+fn App.scene(mut s: App, name: str) -> bool {
+    let known = false
+    for scene in SCENES { if scene == name { known = true } }
+    if !known { return false }
+    s.demo()
+    s.phase = .Ready
+    s.visibility = 1.0
+    s.mode = if name.starts_with("clipboard") { .Clipboard } else if name.starts_with("emoji") { .Emoji } else { .Launcher }
+    if s.mode is .Clipboard && name != "clipboard-empty" { s.fixtures() }
+    s.field.set(match name {
+        "apps" | "installed" => "s",
+        "window" => "left",
+        "appearance" => "dark mode",
+        "screen-saver" => "screen saver",
+        "sleep" => "sleep",
+        "long" => "this is a very long query",
+        "no-match" => "zzz",
+        "emoji-search" => "heart",
+        "emoji-empty" => "zzzz",
+        _ => "",
+    })
+    s.filter()
+    match name {
+        "clipboard-pdf" => s.selected = 1,
+        "clipboard-files" => s.selected = 2,
+        "clipboard-actions" => {
+            s.selected = 3
+            s.toggle_menu(.Actions)
+        }
+        "clipboard-types" => s.toggle_menu(.Types),
+        _ => ()
+    }
+    true
+}

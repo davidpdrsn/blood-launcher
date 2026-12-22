@@ -1,0 +1,86 @@
+namespace blood_launcher
+
+const LAUNCHER_WIDTH: f32 = 452.0
+const ROW: f32 = 42.0
+const ROWS: u64 = 5
+
+fn Canvas.launcher(mut c: Canvas, s: App) {
+    c.panel = Rect.at(48.0, 37.0, LAUNCHER_WIDTH, FIELD_HEIGHT)
+    c.field(s, LAUNCHER_WIDTH)
+    c.field_edge(LAUNCHER_WIDTH)
+    let top = c.panel.y + FIELD_HEIGHT + GAP
+    if !s.error.is_empty() || s.hits.is_empty() {
+        if s.error.is_empty() && s.field.value.trim().is_empty() { return }
+        let at = Rect.at(48.0, top, LAUNCHER_WIDTH, 54.0)
+        c.shell(at, 24.0)
+        c.label(Label { at, text: if s.error.is_empty() { "No matches" } else { s.error.clone() }, size: 14.0, face: MEDIUM, ink: QUIET, side: .Center })
+        c.panel.h = FIELD_HEIGHT + GAP + 54.0
+        return
+    }
+    let end = std.num.min(s.first_visible + ROWS, s.hits.len())
+    let height = 12.0 + (end - s.first_visible).to_f32() * ROW
+    c.shell(Rect.at(48.0, top, LAUNCHER_WIDTH, height), 24.0)
+    for index in s.first_visible..end {
+        c.result(s, s.search.actions[s.hits[index]], index, Rect.at(54.0, top + 6.0 + (index - s.first_visible).to_f32() * ROW, LAUNCHER_WIDTH - 12.0, ROW))
+    }
+    c.panel.h = FIELD_HEIGHT + GAP + height
+}
+
+fn Canvas.result(mut c: Canvas, s: App, action: Action, index: u64, at: Rect) {
+    let selected = index == s.selected
+    let ink: u32 = if selected { WHITE } else { 0xb6b6b8 }
+    if selected { c.fill(at, 18.0, 0x242426) }
+    let icon = Rect.at(at.x + 18.0, at.y + 8.0, 26.0, 26.0)
+    let verb = match action {
+        .App { path } => {
+            c.picture(FIT, icon, 0.0, "icon:52:$path")
+            if s.demo || s.running.contains(path) { "SWITCH" } else { "OPEN" }
+        }
+        .Window { layout } => {
+            let frame = Rect.centered(22.0, 16.0, icon)
+            c.outline(frame, 3.0, ink)
+            let inner = match layout {
+                .Left => Rect.at(3.0, 3.0, 7.5, 10.0),
+                .Right => Rect.at(11.5, 3.0, 7.5, 10.0),
+                .Center => Rect.at(6.0, 4.5, 10.0, 7.0),
+                .Maximize => Rect.at(3.0, 3.0, 16.0, 10.0),
+            }
+            c.fill(Rect.at(frame.x + inner.x, frame.y + inner.y, inner.w, inner.h), 1.0, ink)
+            "MOVE WINDOW"
+        }
+        .ScreenSaver => {
+            let frame = Rect.centered(22.0, 16.0, icon)
+            c.outline(frame, 3.0, ink)
+            c.fill(Rect.at(frame.x + 7.0, frame.y + 17.5, 8.0, 1.5), 0.75, ink)
+            c.add(Shape { at: Rect.at(frame.x + 5.0, frame.y + 4.0, 12.0, 8.0), radius: 4.0, top: 16756560.0, bottom: 16732705.0 })
+            "START"
+        }
+        .Sleep => {
+            c.picture(FIT, Rect.at(icon.x + 2.35, icon.y + 1.6, 21.9, 21.9), 0.0, "symbol:88:${if selected { "fffdf8" } else { "b6b6b8" }}:moon.fill")
+            "SLEEP MAC"
+        }
+        .ToggleAppearance => {
+            let disc = Rect.centered(20.0, 20.0, icon)
+            c.scroll(Rect { w: 10.0, ..disc })
+            c.fill(disc, 10.0, ink)
+            c.window = 0
+            c.outline(disc, 10.0, ink)
+            "TOGGLE"
+        }
+    }
+    let left = at.x + 60.0
+    let right = at.x + at.w - 18.0
+    if selected {
+        let width = verb.len().to_f32() * 11.0 * MONO_ADVANCE
+        right -= 32.0 + width
+        c.label(Label { at: Rect.at(right, at.y, width + 2.0, at.h), text: verb, size: 11.0, face: MONO_MEDIUM, ink: QUIET, cut: .Never })
+        c.arrow(at.x + at.w - 34.0, at.y + 14.0, ink)
+        right -= 16.0
+    }
+    c.label(Label { at: Rect.at(left, at.y, right - left, at.h), text: action.name(), size: 16.0, face: if selected { MEDIUM } else { REGULAR }, ink })
+    c.area(Area { at, name: action.name(), msg: .Pick { index }, radius: 18.0 })
+}
+
+fn Canvas.outline(mut c: Canvas, at: Rect, radius: f32, ink: u32) {
+    c.add(Shape { at, radius, line: 1.5, alpha: 0.0, edge_top: ink.to_f32(), edge_bottom: ink.to_f32() })
+}

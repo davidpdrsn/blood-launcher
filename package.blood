@@ -1,0 +1,18 @@
+Package {
+    name: "blood-launcher"
+    version: "0.1.0"
+    entry: "blood_launcher.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["bl_*"]
+        macos: Link {
+            c_sources: ["native/draw.m", "native/mac.m"]
+            include_dirs: ["native"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "ApplicationServices", "Carbon", "CoreGraphics", "CoreText", "ImageIO", "Metal", "QuartzCore", "Vision"]
+        }
+    }
+}

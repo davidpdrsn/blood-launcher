@@ -1,0 +1,539 @@
+namespace blood_launcher
+
+@derive(Copy, Eq)
+pub enum Mode { Launcher, Clipboard, Emoji }
+
+@derive(Copy, Eq)
+pub enum Phase { Hidden, Opening, Ready, Closing }
+
+@derive(Copy, Eq)
+pub enum Press { Up, Down, Left, Right, Tab, Enter, CopyEnter, PlainEnter, Escape, Types, Actions, Pin, Delete }
+
+pub enum Msg {
+    Wake
+    Tick
+    Quit
+    Focus { on: bool }
+    Edit(ui.FieldChange)
+    Key { press: Press }
+    Pick { index: u64 }
+    Point { index: u64 }
+    Choose { index: u64 }
+    Menu { menu: ClipMenu }
+    Run { action: ClipAction }
+    Emoji { insert: bool }
+    Wheel { dy: f32, preview: bool }
+    Dismiss
+}
+
+pub enum Pending { Nothing, Paste { change: i64 }, Emoji { glyph: str } }
+
+const OPEN: u64 = 150_000_000
+const CLOSE: u64 = 100_000_000
+const FLASH: u64 = 115_000_000
+const SETTLE: u64 = 60_000_000
+
+const ANIMATIONS: [str; 12] = [
+    "None", "Soft aperture", "Traveling edge", "Focus", "Spring", "Shutters", "Halo", "Cascade", "Iris", "Echo", "Twin gates", "Burst",
+]
+const HALO: u64 = 6
+
+fn animation_named(name: str) -> Option<u64> {
+    let wanted = std.text.lower(name.trim())
+    for i in 0..ANIMATIONS.len { if std.text.lower(ANIMATIONS[i]) == wanted { return .Some(i) } }
+    .None
+}
+
+pub struct App {
+    demo: bool = false
+    dir: str = ""
+    support: str = ""
+    host: u64 = 0
+    scale: f32 = 2.0
+    mode: Mode = .Launcher
+    phase: Phase = .Hidden
+    focused: bool = false
+    started: u64 = 0
+    visibility: f32 = 0.0
+    edited: u64 = 0
+    flash: f32 = 0.0
+    calm: bool = false
+    animation: u64 = 6
+    search: Search = Search {}
+    picker: Picker = Picker {}
+    store: Store = Store {}
+    field: ui.TextField = ui.TextField {}
+    hits: Vec<u64> = []
+    selected: u64 = 0
+    first_visible: u64 = 0
+    scroll: f32 = 0.0
+    preview_scroll: f32 = 0.0
+    lines: Vec<u32> = []
+    wrapped: str = ""
+    kind: Kind = .All
+    menu: ClipMenu = .Closed
+    highlight: u64 = 0
+    error: str = ""
+    running: Vec<str> = []
+    screen: [f32; 4] = [0.0, 0.0, 1440.0, 900.0]
+    pending: Pending = .Nothing
+    insert_at: u64 = 0
+    switching: bool = false
+    now: u64 = 0
+    shortcut: str = "cmd+space"
+    conflicts: Vec<str> = []
+    canvas: Canvas = Canvas {}
+    stale: bool = true
+    quit: bool = false
+}
+
+fn App.size(s: App) -> (f32, f32) {
+    match s.mode { .Launcher => (548.0, 400.0), .Clipboard => (850.0, 560.0), .Emoji => (600.0, 510.0) }
+}
+
+fn App.origin(s: App) -> (f32, f32) {
+    let (w, h) = s.size()
+    let middle = s.screen[3] * 0.44
+    let top = std.f32.max(0.0, match s.mode {
+        .Launcher => middle - 37.0 - 32.0,
+        .Clipboard => middle - 224.0 - 56.0 + 11.0,
+        .Emoji => middle - 207.0 - 37.0,
+    })
+    (s.screen[0] + (s.screen[2] - w) * 0.5, s.screen[1] + s.screen[3] - top - h)
+}
+
+fn App.on_matrix(s: App) -> bool {
+    for ch in s.field.value.chars() { if ch > 255 { return false } }
+    true
+}
+
+fn App.is_open(s: App) -> bool { s.phase is .Opening || s.phase is .Ready }
+
+fn App.toggle(mut s: App, mode: Mode) needs { Mac } {
+    if s.mode == mode && s.is_open() { s.close() } else { s.show(mode) }
+}
+
+fn App.show(mut s: App, mode: Mode) needs { Mac } {
+    if s.mode == mode && s.is_open() { return }
+    s.mode = mode
+    s.kind = .All
+    s.pending = .Nothing
+    s.insert_at = 0
+    let _ = Mac.cancel_cursor()
+    s.running = [path.clone() for path in take_text(Mac.desktop(mut s.screen)).split("\n")]
+    s.calm = Mac.calm() == 1
+    s.field.set("")
+    s.filter()
+    if mode is .Clipboard { s.error = s.store.error.clone() }
+    s.phase = .Opening
+    s.started = Mac.now()
+    s.visibility = 0.0
+    s.edited = 0
+}
+
+fn App.close(mut s: App) needs { Mac } {
+    if !s.is_open() { return }
+    s.phase = .Closing
+    s.started = Mac.now() - ((1.0 - s.visibility) * CLOSE.to_f32()).to_u64()
+}
+
+fn App.progress(s: App, now: u64, duration: u64) -> f32 {
+    if s.animation == 0 || s.calm { return 1.0 }
+    std.f32.min(1.0, less(now, s.started).to_f32() / duration.to_f32())
+}
+
+fn App.animate(mut s: App, now: u64) {
+    match s.phase {
+        .Opening => {
+            s.visibility = s.progress(now, OPEN)
+            if s.visibility >= 1.0 { s.phase = .Ready }
+        }
+        .Closing => {
+            s.visibility = 1.0 - s.progress(now, CLOSE)
+            if s.visibility <= 0.0 {
+                s.phase = .Hidden
+                if !(s.pending is .Nothing) { s.insert_at = now + SETTLE }
+            }
+        }
+        _ => ()
+    }
+    let flash = if s.edited == 0 || s.calm { 0.0 } else { std.f32.max(0.0, 1.0 - less(now, s.edited).to_f32() / FLASH.to_f32()) }
+    if flash != s.flash {
+        s.flash = flash
+        s.stale = true
+    }
+}
+
+fn App.moving(s: App) -> bool { s.phase is .Opening || s.phase is .Closing || s.flash > 0.0 }
+
+fn App.insert(mut s: App) needs { Mac } {
+    s.insert_at = 0
+    if s.phase is .Hidden {
+        match s.pending {
+            .Nothing => ()
+            .Paste { change } => { let _ = Mac.insert("", change) }
+            .Emoji { glyph } => { let _ = Mac.insert(glyph, 0) }
+        }
+    }
+    s.pending = .Nothing
+}
+
+fn App.filter(mut s: App) {
+    match s.mode {
+        .Launcher => s.hits = s.search.matches(s.field.value),
+        .Clipboard => s.hits = matching(s.store.clips, s.kind, s.field.value),
+        .Emoji => {
+            s.picker.filter(s.field.value)
+            s.hits.clear()
+        }
+    }
+    s.menu = .Closed
+    s.selected = 0
+    s.first_visible = 0
+    s.scroll = 0.0
+    s.preview_scroll = 0.0
+    s.error = ""
+}
+
+fn App.reveal(mut s: App) {
+    let row = s.selected
+    let height = LIST_ROWS
+    let size = ROW
+    if s.mode is .Emoji {
+        if s.picker.selected < s.picker.recent_count { return }
+        row = (s.picker.selected - s.picker.recent_count) / COLUMNS
+        height = s.picker.grid_height()
+        size = CELL
+    }
+    let top = row.to_f32() * size
+    s.scroll = std.f32.min(top, std.f32.max(s.scroll, top + size - height))
+}
+
+fn App.wheel(mut s: App, dy: f32, preview: bool) {
+    if preview {
+        let content: f32 = 0.0
+        let height = TEXT_HEIGHT
+        if s.current_clip() is .Some(clip) {
+            match clip.content {
+                .Text { .. } => content = s.lines.len().to_f32() * TEXT_LINE,
+                .Files { paths } => {
+                    content = paths.len().to_f32() * FILE_ROW
+                    height = PICTURE.h
+                }
+                _ => ()
+            }
+        }
+        s.preview_scroll = clamped(s.preview_scroll + dy, content - height)
+        return
+    }
+    match s.mode {
+        .Clipboard => s.scroll = clamped(s.scroll + dy, s.hits.len().to_f32() * ROW - LIST_ROWS),
+        .Emoji => s.scroll = clamped(s.scroll + dy, s.picker.rows().to_f32() * CELL - s.picker.grid_height()),
+        .Launcher => ()
+    }
+}
+
+fn clamped(at: f32, most: f32) -> f32 { std.f32.max(0.0, std.f32.min(at, most)) }
+
+fn App.step(mut s: App, down: bool) {
+    s.error = ""
+    if s.mode is .Emoji {
+        if s.picker.results.is_empty() { return }
+        s.picker.selected = s.picker.vertical(down)
+        s.reveal()
+        return
+    }
+    let count = s.hits.len()
+    let at = s.selected
+    if !(s.menu is .Closed) {
+        count = if s.menu is .Types { KINDS.len } else { s.clip_actions().len() }
+        at = s.highlight
+    }
+    if count == 0 { return }
+    at = if down { std.num.min(at + 1, count - 1) } else { less(at, 1) }
+    if !(s.menu is .Closed) {
+        s.highlight = at
+        return
+    }
+    s.select(at)
+    s.first_visible = std.num.min(s.selected, std.num.max(s.first_visible, less(s.selected, ROWS - 1)))
+}
+
+fn App.select(mut s: App, index: u64) {
+    if s.selected != index { s.preview_scroll = 0.0 }
+    s.selected = index
+    s.reveal()
+}
+
+fn App.press(mut s: App, press: Press) needs { Mac, std.sys.Host } {
+    if !s.is_open() { return }
+    match press {
+        .Up => s.step(false),
+        .Down => s.step(true),
+        .Escape => if s.menu is .Closed { s.close() } else { s.menu = .Closed },
+        .Left => s.picker.selected = less(s.picker.selected, 1),
+        .Right => s.picker.selected = std.num.min(s.picker.selected + 1, less(s.picker.results.len(), 1)),
+        .Tab => if s.mode is .Emoji { s.picker.cycle_tone() },
+        .Enter => s.submit(),
+        .CopyEnter => if s.mode is .Emoji { s.choose_emoji(false) } else { s.run_clip(.Copy) },
+        .PlainEnter => {
+            let text = if s.current_clip() is .Some(clip) { clip.content is .Text { .. } } else { false }
+            if text { s.run_clip(.Plain) } else { s.submit() }
+        }
+        .Types => s.toggle_menu(.Types),
+        .Actions => s.toggle_menu(.Actions),
+        .Pin => s.run_clip(.Pin),
+        .Delete => s.run_clip(.Delete),
+    }
+    if press is .Left || press is .Right {
+        s.error = ""
+        s.reveal()
+    }
+}
+
+fn App.submit(mut s: App) needs { Mac, std.sys.Host } {
+    if !s.is_open() { return }
+    match s.mode {
+        .Emoji => s.choose_emoji(true),
+        .Clipboard => if s.menu is .Closed { s.run_clip(.Paste) } else { s.choose(s.highlight) },
+        .Launcher => s.launch(),
+    }
+}
+
+fn App.launch(mut s: App) needs { Mac, std.sys.Host } {
+    if s.selected >= s.hits.len() { return }
+    let action = s.search.actions[s.hits[s.selected]].clone()
+    if !s.demo {
+        let message = match action {
+            .App { path } => take_text(Mac.open_app(path, 1)),
+            .Window { layout } => take_text(Mac.move_window(layout.index())),
+            .ScreenSaver => take_text(Mac.open_app("/System/Library/CoreServices/ScreenSaverEngine.app", 0)),
+            .Sleep => take_text(Mac.sleep()),
+            .ToggleAppearance => {
+                if !s.switching {
+                    s.switching = true
+                    let _ = Mac.toggle_appearance()
+                }
+                return
+            }
+        }
+        if !message.is_empty() {
+            s.error = message
+            return
+        }
+    }
+    s.remember(action)
+    s.close()
+}
+
+fn App.remember(mut s: App, action: Action) needs { std.sys.Host } {
+    s.search.remember(s.field.value, action)
+    if s.demo { return }
+    s.search.save("${s.dir}/history.json") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not save search history") }
+}
+
+fn App.appearance_changed(mut s: App, message: str) needs { Mac, std.sys.Host } {
+    s.switching = false
+    let selected = s.mode is .Launcher && s.selected < s.hits.len() && s.search.actions[s.hits[s.selected]] is .ToggleAppearance
+    if !selected { return }
+    if message.is_empty() {
+        s.remember(.ToggleAppearance)
+        s.close()
+    } else {
+        s.error = message.clone()
+    }
+}
+
+fn App.choose_emoji(mut s: App, insert: bool) needs { Mac, std.sys.Host } {
+    if !s.is_open() { return }
+    let .Some(glyph) = s.picker.current() else { return }
+    if !s.demo {
+        if insert {
+            let message = take_text(Mac.input_target())
+            if !message.is_empty() {
+                s.error = message
+                return
+            }
+            s.pending = .Emoji { glyph: glyph.clone() }
+        } else {
+            let _ = Mac.board_begin()
+            let _ = Mac.board_text(glyph)
+            if Mac.board_commit() < 0 {
+                s.error = "Cannot copy to clipboard"
+                return
+            }
+        }
+    }
+    s.picker.remember(glyph)
+    if !s.demo { s.picker.save(s.dir) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not save recent emoji") } }
+    s.close()
+}
+
+fn App.current_clip(s: App) -> Option<view Clip> {
+    if s.mode is .Clipboard && s.selected < s.hits.len() { .Some(s.store.clips[s.hits[s.selected]]) } else { .None }
+}
+
+fn App.clip_actions(s: App) -> Vec<ClipAction> {
+    if s.menu is .ConfirmClear { return [.Cancel, .Confirm] }
+    let actions: Vec<ClipAction> = [.Paste, .Copy]
+    if s.current_clip() is .Some(clip) {
+        if clip.content is .Text { .. } { actions.push(.Plain) }
+        if !clip.ocr.is_empty() { actions.push(.CopyText) }
+    }
+    actions.push(.Pin)
+    actions.push(.Delete)
+    actions.push(.Clear)
+    actions
+}
+
+fn App.toggle_menu(mut s: App, menu: ClipMenu) {
+    if s.hits.is_empty() && !(menu is .Types) { return }
+    s.error = ""
+    s.menu = if s.menu == menu { .Closed } else { menu }
+    s.highlight = 0
+    if menu is .Types { for i in 0..KINDS.len { if KINDS[i] == s.kind { s.highlight = i } } }
+}
+
+fn App.choose(mut s: App, index: u64) needs { Mac, std.sys.Host } {
+    match s.menu {
+        .Closed => ()
+        .Types => {
+            if index < KINDS.len {
+                s.kind = KINDS[index]
+                s.filter()
+            }
+        }
+        _ => {
+            let actions = s.clip_actions()
+            if index < actions.len() { s.run_clip(actions[index]) }
+        }
+    }
+}
+
+fn App.run_clip(mut s: App, action: ClipAction) needs { Mac, std.sys.Host } {
+    if !s.is_open() { return }
+    s.menu = .Closed
+    if s.selected >= s.hits.len() { return }
+    let index = s.hits[s.selected]
+    match action {
+        .Cancel => ()
+        .Clear => s.toggle_menu(.ConfirmClear),
+        .Paste | .Copy | .Plain | .CopyText => {
+            if !s.demo {
+                let paste = action is .Paste || action is .Plain
+                if paste {
+                    let message = take_text(Mac.input_target())
+                    if !message.is_empty() {
+                        s.error = message
+                        return
+                    }
+                }
+                let change = s.store.to_pasteboard(index, action is .Plain || action is .CopyText)
+                if change < 0 {
+                    s.error = "Cannot copy to clipboard"
+                    return
+                }
+                if paste { s.pending = .Paste { change } }
+            }
+            s.close()
+        }
+        _ => s.change_clip(action, s.store.clips[index].id.clone()),
+    }
+}
+
+fn App.change_clip(mut s: App, action: ClipAction, id: str) needs { Mac, std.sys.Host } {
+    let prior = s.selected
+    let failed = false
+    if s.demo {
+        match action {
+            .Pin => if s.store.position(id) is .Some(i) { s.store.clips[i].pinned = !s.store.clips[i].pinned },
+            .Delete => s.store.clips.retain({ c => c.id != id }),
+            _ => s.store.clips.clear(),
+        }
+    } else {
+        try {
+            match action { .Pin => s.store.pin(id)?, .Delete => s.store.delete(id)?, _ => s.store.clear()? }
+        } catch { std.sys.IoError { .. } => failed = true }
+        s.share_state()
+    }
+    s.filter()
+    let at = s.position(id) ?? std.num.min(prior, less(s.hits.len(), 1))
+    s.select(at)
+    if failed { s.error = "Cannot update clipboard history" }
+}
+
+fn App.position(s: App, id: str) -> Option<u64> {
+    for i in 0..s.hits.len() { if s.store.clips[s.hits[i]].id == id { return .Some(i) } }
+    .None
+}
+
+fn App.share_state(s: App) needs { Mac } { let _ = Mac.clips_state(s.store.generation, if s.store.paused { 1 } else { 0 }) }
+
+fn App.capture(mut s: App, event: Vec<str>) needs { Mac, std.sys.Host } {
+    let showing = s.mode is .Clipboard && s.is_open()
+    let keep = s.selected != 0 || !s.field.value.is_empty() || !(s.menu is .Closed)
+    let prior = if s.current_clip() is .Some(clip) { clip.id.clone() } else { "" }
+    let id = s.store.insert(event) catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+    if id is .Some(name) { let _ = Mac.recognize(name, "${s.store.dir}/$name/preview.png") }
+    if !showing { return }
+    let (menu, highlight, scroll) = (s.menu, s.highlight, s.scroll)
+    s.hits = matching(s.store.clips, s.kind, s.field.value)
+    let at = s.position(prior)
+    s.menu = if at is .None && !(menu is .Types) { .Closed } else { menu }
+    s.highlight = highlight
+    s.scroll = scroll
+    s.selected = if keep { at ?? 0 } else { 0 }
+    if s.selected == 0 { s.scroll = 0.0 }
+}
+
+fn App.update(mut s: App, move msg: Msg) needs { Mac, std.sys.Host } {
+    s.stale = true
+    match msg {
+        .Wake => if s.insert_at > 0 && Mac.now() >= s.insert_at { s.insert() },
+        .Tick => if s.store.purge() && s.mode is .Clipboard && s.is_open() { s.filter() },
+        .Quit => s.quit = true,
+        .Focus { on } => {
+            if s.focused && !on { s.close() }
+            s.focused = on
+        }
+        .Edit(change) => {
+            let before = s.field.value.clone()
+            let _ = s.field.apply_change(change)
+            if s.field.value == before {
+                s.menu = .Closed
+            } else {
+                s.filter()
+                s.edited = Mac.now()
+            }
+        }
+        .Key { press } => s.press(press),
+        .Pick { index } => {
+            if !s.is_open() { return }
+            match s.mode {
+                .Emoji => {
+                    s.picker.selected = index
+                    s.choose_emoji(true)
+                }
+                .Launcher => {
+                    s.selected = index
+                    s.launch()
+                }
+                .Clipboard => {
+                    s.menu = .Closed
+                    s.error = ""
+                    if index < s.hits.len() { s.select(index) }
+                }
+            }
+        }
+        .Point { index } => s.highlight = index,
+        .Choose { index } => s.choose(index),
+        .Menu { menu } => s.toggle_menu(menu),
+        .Run { action } => {
+            s.menu = .Closed
+            s.run_clip(action)
+        }
+        .Emoji { insert } => s.choose_emoji(insert),
+        .Wheel { dy, preview } => s.wheel(dy, preview),
+        .Dismiss => s.menu = .Closed,
+    }
+}

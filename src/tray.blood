@@ -1,0 +1,125 @@
+namespace blood_launcher
+
+const PULSE: str = "dev.davidpdrsn.pulse"
+const EMOJI_KEYS: str = "ctrl+cmd+space"
+const CLIPBOARD_KEYS: str = "cmd+backslash"
+const CHOICES: [(str, str); 3] = [
+    ("cmd+space", "Command + Space"),
+    ("alt+space", "Option + Space"),
+    ("cmd+shift+space", "Command + Shift + Space"),
+]
+
+const KEY_CODES: [(str, u64); 47] = [
+    ("a", 0), ("s", 1), ("d", 2), ("f", 3), ("h", 4), ("g", 5), ("z", 6), ("x", 7), ("c", 8), ("v", 9), ("b", 11), ("q", 12),
+    ("w", 13), ("e", 14), ("r", 15), ("y", 16), ("t", 17), ("1", 18), ("2", 19), ("3", 20), ("4", 21), ("6", 22), ("5", 23),
+    ("equal", 24), ("9", 25), ("7", 26), ("minus", 27), ("8", 28), ("0", 29), ("o", 31), ("u", 32), ("i", 34), ("p", 35),
+    ("enter", 36), ("l", 37), ("j", 38), ("k", 40), ("semicolon", 41), ("backslash", 42), ("comma", 43), ("slash", 44),
+    ("n", 45), ("m", 46), ("period", 47), ("tab", 48), ("space", 49), ("backquote", 50),
+]
+
+fn register(id: u64, binding: str) -> Option<str> needs { Mac } {
+    let mods: u64 = 0
+    let code: Option<u64> = .None
+    for part in std.text.lower(binding).split("+") {
+        match part {
+            "cmd" | "command" | "super" => mods += 256,
+            "shift" => mods += 512,
+            "alt" | "opt" | "option" => mods += 2048,
+            "ctrl" | "control" => mods += 4096,
+            _ => for (name, value) in KEY_CODES { if name == part { code = .Some(value) } },
+        }
+    }
+    let .Some(key) = code else { return .Some("$binding unavailable: unknown key") }
+    let status = Mac.hotkey(id, key, mods)
+    if status == 0 { return .None }
+    .Some(if status == -9878 { "$binding unavailable: used by another app" } else { "$binding unavailable: error $status" })
+}
+
+fn App.register_shortcuts(mut s: App) needs { Mac } {
+    let _ = Mac.hotkeys_clear()
+    s.conflicts.clear()
+    if Mac.watch_app(PULSE) > 0 {
+        s.conflicts.push("Quit Pulse to use the shortcuts")
+        return
+    }
+    let bindings = [s.shortcut.clone(), CLIPBOARD_KEYS, EMOJI_KEYS]
+    for i in 0..bindings.len { if register(i, bindings[i]) is .Some(message) { s.conflicts.push(move message) } }
+}
+
+fn App.refresh_menu(s: App) needs { Mac } {
+    let lines: Vec<str> = []
+    lines.push(item("open", "Show Blood Launcher", ""))
+    lines.push(item("emoji", "Emoji Picker    ⌃⌘Space", ""))
+    lines.push(item("clipboard", "Clipboard History    ⌘\\", ""))
+    if s.store.error.is_empty() {
+        lines.push(item("pause", "Pause Clipboard Recording", if s.store.paused { "on" } else { "" }))
+    } else {
+        lines.push(item("error", s.store.error, "disabled"))
+    }
+    for message in s.conflicts { lines.push(item("conflict", message, "disabled")) }
+    lines.push(item("", "Animation", ">"))
+    for i in 0..ANIMATIONS.len { lines.push(item(ANIMATIONS[i], ANIMATIONS[i], if i == s.animation { "on" } else { "" })) }
+    lines.push("<")
+    lines.push("-")
+    for (key, title) in CHOICES { lines.push(item(key, title, if key == s.shortcut { "on" } else { "" })) }
+    lines.push(item("edit", "Edit shortcut file…", ""))
+    lines.push(item("restart", "Restart Blood Launcher", ""))
+    lines.push("-")
+    lines.push(item("quit", "Quit Blood Launcher", ""))
+    let _ = Mac.menu(std.text.join(lines, "\n"))
+}
+
+fn item(id: str, title: str, state: str) -> str { "$id${SEPARATOR}$title${SEPARATOR}$state" }
+
+fn App.menu_picked(mut s: App, id: str) needs { Mac, std.sys.Host } {
+    let path = "${s.dir}/shortcut.txt"
+    match id {
+        "open" => s.show(.Launcher),
+        "emoji" => s.show(.Emoji),
+        "clipboard" => s.show(.Clipboard),
+        "pause" => {
+            s.store.set_paused(!s.store.paused) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not change clipboard recording") }
+            s.share_state()
+        }
+        "edit" => { let _ = Mac.open_app(path, 0) }
+        "restart" => {
+            let _ = Mac.relaunch()
+            s.quit = true
+        }
+        "quit" => s.quit = true,
+        _ => {
+            if animation_named(id) is .Some(animation) {
+                s.animation = animation
+                std.sys.write_text("${s.dir}/animation.txt", "$id\n") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not save animation") }
+            } else {
+                s.shortcut = id.clone()
+                std.sys.write_text(path, "$id\n") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Cannot change shortcut") }
+                s.register_shortcuts()
+            }
+        }
+    }
+    s.refresh_menu()
+}
+
+fn App.take_events(mut s: App) needs { Mac, std.sys.Host } {
+    loop {
+        let event = next_event()
+        if event.is_empty() { return }
+        s.stale = true
+        match event[0] {
+            "hotkey" => match event[1] { "0" => s.toggle(.Launcher), "1" => s.toggle(.Clipboard), _ => s.toggle(.Emoji) },
+            "menu" => s.menu_picked(event[1]),
+            "reopen" => s.show(.Launcher),
+            "quit" => {
+                s.register_shortcuts()
+                s.refresh_menu()
+            }
+            "appearance" => s.appearance_changed(if event.len() > 1 { event[1] } else { "" }),
+            "ocr" => {
+                s.store.set_ocr(event[1], event[2]) catch { std.sys.IoError { .. } => () }
+            }
+            "clip" => s.capture(event),
+            _ => ()
+        }
+    }
+}

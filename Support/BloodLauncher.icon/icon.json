@@ -1,0 +1,17 @@
+{
+  "fill": {"solid":"extended-srgb:0.93,0.89,0.84,1"},
+  "groups": [
+    {
+      "name": "Keycap",
+      "layers": [
+        {"name":"Orange Return inlay", "glass":false, "image-name-specializations":[{"value":"Return.png"},{"appearance":"dark","value":"Backlight.png"}]},
+        {"name":"Dot display", "glass":false, "image-name-specializations":[{"value":"Meter.png"},{"appearance":"dark","value":"MeterDark.png"}]},
+        {"name":"Shell", "glass":false, "image-name-specializations":[{"value":"Ivory.png"},{"appearance":"dark","value":"Graphite.png"}]}
+      ],
+      "specular": false,
+      "shadow": {"kind":"neutral","opacity":0},
+      "translucency": {"enabled":false,"value":0}
+    }
+  ],
+  "supported-platforms": {"squares":"shared"}
+}

@@ -1,0 +1,183 @@
+namespace blood_launcher
+
+const FONTS: [str; 5] = ["fonts/Inter-Regular.ttf", "fonts/Inter-Medium.ttf", "fonts/Inter-SemiBold.ttf", "fonts/IBMPlexMono-Regular.ttf", "fonts/IBMPlexMono-Medium.ttf"]
+
+fn App.refresh(mut s: App) needs { Mac, std.sys.Clock } {
+    s.stale = false
+    s.now = wall_seconds()
+    s.wrap_preview()
+    let c = Canvas {}
+    match s.mode {
+        .Launcher => c.launcher(s),
+        .Clipboard => c.clips(s),
+        .Emoji => c.emoji(s),
+    }
+    c.base.fit(s.support)
+    c.menu.fit(s.support)
+    let (w, h) = s.size()
+    let wait: u64 = if s.demo { 1 } else { 0 }
+    let _ = Mac.draw_layer(s.host, 1, w, h, s.scale, c.base.shapes, c.matrix, std.text.join(c.base.pictures, SEPARATOR), wait)
+    if !(s.menu is .Closed) {
+        let none: Vec<u32> = []
+        let _ = Mac.draw_layer(s.host, 2, w, h, s.scale, c.menu.shapes, none, std.text.join(c.menu.pictures, SEPARATOR), wait)
+    }
+    s.canvas = move c
+}
+
+fn App.wrap_preview(mut s: App) needs { Mac } {
+    let id = ""
+    let value = ""
+    if s.current_clip() is .Some(clip) {
+        id = clip.id.clone()
+        if clip.content is .Text { value: text } { value = text.clone() }
+    }
+    if id == s.wrapped { return }
+    s.wrapped = id
+    let lines: Vec<u32> = [0 for _ in 0..std.num.min(value.len(), 16384)]
+    let count = Mac.wrap(value, "${s.support}/${FONTS[0]}", 16.0, TEXT_WIDTH.to_f64(), mut lines)
+    lines.truncate(count)
+    s.lines = move lines
+}
+
+fn Layer.fit(mut l: Layer, support: str) needs { Mac } {
+    for i in 0..l.labels.len() {
+        let label = l.labels[i]
+        if label.cut is .Never { continue }
+        let font = "$support/${FONTS[(label.face - REGULAR).to_u64()]}"
+        let text = take_text(Mac.fit(label.text, font, label.size.to_f64(), label.at.w.to_f64() + 0.5, if label.cut is .Middle { 1 } else { 0 }))
+        l.labels[i].text = move text
+    }
+}
+
+fn veil(alpha: f32) -> ui.Color { ui.Color.from_rgb(0xffffff, alpha * 0.35) }
+
+fn view(s: App, mut v: ui.View<Msg>) {
+    let (w, h) = s.size()
+    let clear = ui.Color.clear()
+    v.stack("root", ui.Box.fixed(w, h)) { mut v =>
+        s.bind(mut v)
+        if s.host != 0 { plate(mut v, "plate", 1, w, h) }
+        if !(s.menu is .Closed) {
+            v.button_box("outside", "Close menu", .Fill, .Fill, v.style(ui.Style { color: .Some(clear), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear) }), .Dismiss)
+        }
+        s.canvas.base.labels_view(mut v, s.canvas.windows)
+        s.query(mut v)
+        s.canvas.base.areas_view(mut v, s)
+        if !(s.menu is .Closed) {
+            v.stack("menu", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: false }), ..ui.Box.fill() }) { mut v =>
+                plate(mut v, "popup", 2, w, h)
+                s.canvas.menu.labels_view(mut v, s.canvas.windows)
+                s.canvas.menu.areas_view(mut v, s)
+            }
+        }
+    }
+}
+
+fn plate(mut v: ui.View<Msg>, key: str, slot: u32, w: f32, h: f32) {
+    if ui.ExternalSlot.new(slot) is .Some(external) { v.image(key, ui.Size { w, h }, ui.ImageId.external(external)) }
+}
+
+fn App.bind(s: App, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { ctrl: true }
+    let cmd = ui.Mods { cmd: true }
+    let none = ui.Mods {}
+    v.key(.Up, none, .Key { press: .Up })
+    v.key(.Down, none, .Key { press: .Down })
+    v.key(.Char { ch: 'p' }, ctrl, .Key { press: .Up })
+    v.key(.Char { ch: 'n' }, ctrl, .Key { press: .Down })
+    v.key(.Escape, none, .Key { press: .Escape })
+    v.key(.Enter, none, .Key { press: .Enter })
+    v.key(.Tab, none, .Key { press: .Tab })
+    v.key(.Tab, ui.Mods { shift: true }, .Key { press: .Tab })
+    if s.mode is .Emoji {
+        v.key(.Left, none, .Key { press: .Left })
+        v.key(.Right, none, .Key { press: .Right })
+        v.key(.Enter, cmd, .Key { press: .CopyEnter })
+    }
+    if s.mode is .Clipboard {
+        v.key(.Char { ch: 'p' }, cmd, .Key { press: .Types })
+        v.key(.Char { ch: 'k' }, cmd, .Key { press: .Actions })
+        if s.menu is .Closed {
+            v.key(.Char { ch: '.' }, cmd, .Key { press: .Pin })
+            v.key(.Backspace, cmd, .Key { press: .Delete })
+            v.key(.Enter, cmd, .Key { press: .CopyEnter })
+            v.key(.Enter, ui.Mods { shift: true }, .Key { press: .PlainEnter })
+        }
+    }
+}
+
+fn App.query(s: App, mut v: ui.View<Msg>) {
+    let panel = s.canvas.panel
+    let (label, right) = match s.mode {
+        .Launcher => ("Search apps and commands", 65.0f32),
+        .Clipboard => ("Search clipboard", 172.0f32),
+        .Emoji => ("Search emoji", 65.0f32),
+    }
+    let clear = ui.Color.clear()
+    let shown = !s.on_matrix()
+    let style = v.style(ui.Style {
+        pad: ui.Insets { left: 65.0, top: 14.0, right, bottom: 14.0 }
+        bg: .Some(clear)
+        hover_bg: .Some(clear)
+        pressed_bg: .Some(clear)
+        color: .Some(if shown { ui.Color.from_rgb(PURE, 1.0) } else { clear })
+        caret_ink: .Some(if shown { ui.Color.from_rgb(0xff723e, 1.0) } else { clear })
+    })
+    v.stack("field", ui.Box { pad: ui.Insets { left: panel.x, top: panel.y }, ..ui.Box.fill() }) { mut v =>
+        v.text_field("query", label, s.field, ui.FieldSpec { w: .Fixed { pt: panel.w }, h: .Fixed { pt: FIELD_HEIGHT }, font: .Some(ui.Font.sized(29.0, MONO)), style }) { move change => .Edit(move change) }
+    }
+}
+
+fn query_key() -> ui.Id { ui.key("root").child("field").child("query") }
+
+fn placed(at: Rect, clip: Rect) -> ui.Box { ui.Box { pad: ui.Insets { left: at.x - clip.x, top: at.y - clip.y }, ..ui.Box.fill() } }
+
+fn Layer.labels_view(l: Layer, mut v: ui.View<Msg>, windows: Vec<Rect>) {
+    let whole = Rect.at(0.0, 0.0, 0.0, 0.0)
+    for i in 0..l.labels.len() { if l.labels[i].window == 0 { l.labels[i].view(mut v, i, whole) } }
+    for n in 0..windows.len() {
+        clip_view(mut v, "text window", n, windows[n]) { mut v =>
+            for i in 0..l.labels.len() { if l.labels[i].window == n + 1 { l.labels[i].view(mut v, i, windows[n]) } }
+        }
+    }
+}
+
+fn clip_view(mut v: ui.View<Msg>, name: str, n: u64, at: Rect, body: |mut ui.View<Msg>| -> ()) {
+    v.stack_at(name, n, placed(at, Rect.at(0.0, 0.0, 0.0, 0.0))) { mut v =>
+        v.stack("clip", ui.Box { style: v.style(ui.Style { clip_children: true }), ..ui.Box.fixed(at.w, at.h) }) { mut v => body(mut v) }
+    }
+}
+
+fn Label.view(l: Label, mut v: ui.View<Msg>, i: u64, clip: Rect) {
+    let align: ui.TextAlign = match l.side { .Left => .Left, .Center => .Center, .Right => .Right }
+    let style = v.style(ui.Style { font: ui.Font.aligned(l.size, l.face, align), color: .Some(ui.Color.from_rgb(l.ink, 1.0)) })
+    let line = Rect.centered(l.at.w, l.size * 1.25, Rect { y: l.at.y - 0.5, ..l.at })
+    v.stack_at("label", i, placed(line, clip)) { mut v => v.text_box("text", l.text, .Fixed { pt: line.w }, .Fixed { pt: line.h }, style) }
+}
+
+fn Layer.areas_view(l: Layer, mut v: ui.View<Msg>, s: App) {
+    let whole = Rect.at(0.0, 0.0, 0.0, 0.0)
+    for i in 0..l.areas.len() { if l.areas[i].window == 0 { l.areas[i].view(mut v, i, whole) } }
+    for n in 0..s.canvas.windows.len() {
+        let window = s.canvas.windows[n]
+        clip_view(mut v, "area window", n, window) { mut v =>
+            for i in 0..l.areas.len() { if l.areas[i].window == n + 1 { l.areas[i].view(mut v, i, window) } }
+        }
+    }
+}
+
+fn Area.view(a: Area, mut v: ui.View<Msg>, i: u64, clip: Rect) {
+    let clear = ui.Color.clear()
+    let style = v.style(ui.Style { radius: a.radius, color: .Some(clear), bg: .Some(clear), hover_bg: .Some(if a.glow > 0.0 { veil(a.glow) } else { clear }), pressed_bg: .Some(if a.glow > 0.0 { veil(a.glow) } else { clear }) })
+    v.stack_at("area", i, placed(a.at, clip)) { mut v =>
+        v.button_box("press", a.name, .Fixed { pt: a.at.w }, .Fixed { pt: a.at.h }, style, a.msg.clone())
+        let point = a.point
+        let twice = a.twice
+        v.on_input { move e => match e.kind {
+            .Down { clicks, .. } => if twice && clicks == 2 { .Send(.Run { action: .Paste }) } else { .Pass },
+            .Move => match point { .Some(index) => .Send(.Point { index }), .None => .Pass },
+            .Wheel { dy, .. } => .Send(.Wheel { dy, preview: false }),
+            _ => .Pass,
+        } }
+    }
+}

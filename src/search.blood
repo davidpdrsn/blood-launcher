@@ -1,0 +1,200 @@
+namespace blood_launcher
+
+@derive(Copy, Eq)
+pub enum Layout { Left, Right, Center, Maximize }
+
+const LAYOUTS: [Layout; 4] = [.Left, .Right, .Center, .Maximize]
+
+fn Layout.label(l: Layout) -> str {
+    match l { .Left => "Left half", .Right => "Right half", .Center => "Center", .Maximize => "Maximize" }
+}
+
+fn Layout.name(l: Layout) -> str {
+    match l { .Left => "Left", .Right => "Right", .Center => "Center", .Maximize => "Maximize" }
+}
+
+fn Layout.index(l: Layout) -> u64 {
+    match l { .Left => 0, .Right => 1, .Center => 2, .Maximize => 3 }
+}
+
+@derive(Eq)
+pub enum Action {
+    App { path: str }
+    Window { layout: Layout }
+    ToggleAppearance
+    ScreenSaver
+    Sleep
+}
+
+fn Action.name(a: Action) -> str {
+    match a {
+        .App { path } => app_name(path),
+        .Window { layout } => layout.label(),
+        .ToggleAppearance => "Toggle System Appearance",
+        .ScreenSaver => "Screen saver",
+        .Sleep => "Sleep",
+    }
+}
+
+fn Action.aliases(a: Action) -> Vec<str> {
+    match a {
+        .App { .. } => [],
+        .Window { layout } => ["window ${layout.label()}"],
+        .ToggleAppearance => ["Toggle Dark Mode", "Toggle Light Mode", "Toggle Theme"],
+        .ScreenSaver => ["Start screen saver"],
+        .Sleep => ["Sleep computer", "Sleep Mac"],
+    }
+}
+
+fn Action.push_json(a: Action, mut out: std.bytes.Bytes) {
+    match a {
+        .App { path } => {
+            out.push_str("{\"App\":")
+            std.json.push_str(mut out, path)
+            out.push_str("}")
+        }
+        .Window { layout } => out.push_str("{\"Window\":\"${layout.name()}\"}"),
+        .ToggleAppearance => out.push_str("\"ToggleAppearance\""),
+        .ScreenSaver => out.push_str("\"ScreenSaver\""),
+        .Sleep => out.push_str("\"Sleep\""),
+    }
+}
+
+fn Action.from_json(c: std.json.Cursor) -> Option<Action> fails { std.json.Bad } {
+    if c.kind()? is .Str {
+        let name = c.as_str()?
+        if name == "ToggleAppearance" { return .Some(.ToggleAppearance) }
+        if name == "ScreenSaver" { return .Some(.ScreenSaver) }
+        if name == "Sleep" { return .Some(.Sleep) }
+        return .None
+    }
+    if c.opt_str("App")? is .Some(path) { return .Some(.App { path }) }
+    if c.opt_str("Window")? is .Some(name) {
+        for layout in LAYOUTS { if layout.name() == name { return .Some(.Window { layout }) } }
+    }
+    .None
+}
+
+fn file_name(path: str) -> str {
+    let at = path.rfind("/") catch { std.NotFound {} => return path.clone() }
+    path[at + 1..path.len()].clone()
+}
+
+fn file_stem(path: str) -> str {
+    let name = file_name(path)
+    let at = name.rfind(".") catch { std.NotFound {} => return name }
+    if at == 0 { return name }
+    name[0..at].clone()
+}
+
+fn extension(path: str) -> str {
+    let name = file_name(path)
+    let at = name.rfind(".") catch { std.NotFound {} => return "" }
+    if at == 0 { return "" }
+    std.text.lower(name[at + 1..name.len()])
+}
+
+fn app_name(path: str) -> str { file_stem(path) }
+
+pub struct Search {
+    actions: Vec<Action> = []
+    history: std.Map<str, Action> = std.Map.new<str, Action>()
+}
+
+struct Hit { exact: bool, learned: bool, prefix: bool, score: u64, lower: str, index: u64 }
+
+fn Hit.order(a: Hit, b: Hit) -> Ordering {
+    if a.exact != b.exact { return if a.exact { .Less } else { .Greater } }
+    if a.learned != b.learned { return if a.learned { .Less } else { .Greater } }
+    if a.prefix != b.prefix { return if a.prefix { .Less } else { .Greater } }
+    if a.score != b.score { return if a.score > b.score { .Less } else { .Greater } }
+    let names = std.text.cmp(a.lower, b.lower)
+    if !(names is .Equal) { return names }
+    if a.index < b.index { .Less } else { .Greater }
+}
+
+fn Search.new(apps: Vec<str>) -> Search {
+    let actions: Vec<Action> = [.App { path: path.clone() } for path in apps]
+    for layout in LAYOUTS { actions.push(.Window { layout }) }
+    actions.push(.ToggleAppearance)
+    actions.push(.ScreenSaver)
+    actions.push(.Sleep)
+    Search { actions }
+}
+
+fn Search.remember(mut s: Search, query: str, action: Action) {
+    s.history.insert(std.text.lower(query.trim()), action.clone())
+}
+
+fn Search.matches(s: Search, input: str) -> Vec<u64> {
+    let query = std.text.lower(input.trim())
+    if query.is_empty() { return [] }
+    let learned = s.history.lookup(query)
+    let hits: Vec<Hit> = []
+    for index in 0..s.actions.len() {
+        let name = s.actions[index].name()
+        let score = fuzzy_score(query, name)
+        if score == 0 {
+            for alias in s.actions[index].aliases() { score = std.num.max(score, fuzzy_score(query, alias)) }
+        }
+        if score == 0 { continue }
+        let lower = std.text.lower(name)
+        let known = if learned is .Some(action) { action == s.actions[index] } else { false }
+        hits.push(Hit { exact: lower == query, learned: known, prefix: lower.starts_with(query), score, lower, index })
+    }
+    hits.sort_by({ a, b => a.order(b) })
+    [hit.index for hit in hits]
+}
+
+fn Search.load(mut s: Search, path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let bytes = std.sys.Fs.read(path)?
+        let c = std.json.Cursor.new(bytes)
+        while c.next_field()? is .Some(field) {
+            if Action.from_json(field.value)? is .Some(action) { s.history.insert(field.key_str()?, move action) }
+        }
+    } catch {
+        std.sys.IoError { .. } => (),
+        std.json.Bad { .. } => std.sys.Stdio.eprintln("Cannot read $path"),
+    }
+}
+
+fn Search.save(s: Search, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let keys: Vec<str> = [key.clone() for key in s.history.keys_view()]
+    keys.sort()
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    for i in 0..keys.len() {
+        if i > 0 { out.push_str(",") }
+        std.json.push_str(mut out, keys[i])
+        out.push_str(":")
+        if s.history.get_view(keys[i]) is .Some(action) { action.push_json(mut out) }
+    }
+    out.push_str("}")
+    std.sys.Fs.write_atomic(path, out.view_of())?
+}
+
+fn installed(home: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let found: Vec<str> = []
+    scan("$home/Applications", mut found)
+    scan("/Applications", mut found)
+    scan("/System/Applications", mut found)
+    scan("/System/Library/CoreServices/Applications", mut found)
+    found.push("/System/Library/CoreServices/Finder.app")
+    found.sort()
+    let own = std.sys.Env.arg(0) ?? ""
+    [path.clone() for path in found if !own.starts_with("$path/")]
+}
+
+fn scan(dir: str, mut found: Vec<str>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for entry in entries {
+        if entry.name.starts_with(".") { continue }
+        let path = "$dir/${entry.name}"
+        if extension(entry.name) == "app" {
+            if exists("$path/Contents/Info.plist") { found.push(path) }
+        } else if entry.kind is .Dir {
+            scan(path, mut found)
+        }
+    }
+}

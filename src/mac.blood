@@ -1,0 +1,56 @@
+namespace blood_launcher
+
+pub extern service Mac {
+    fn now() -> u64 = "bl_now";
+    fn open(host: u64) -> u64 = "bl_open";
+    fn text(mut out: [u8]) -> u64 = "bl_text";
+    fn events() -> i32 = "bl_events";
+    fn next_event() -> u64 = "bl_next_event";
+    fn resource_path(name: [u8]) -> u64 = "bl_resource_path";
+    fn menu(spec: [u8]) -> u64 = "bl_menu";
+    fn hotkey(id: u64, code: u64, mods: u64) -> i32 = "bl_hotkey";
+    fn hotkeys_clear() -> u64 = "bl_hotkeys_clear";
+    fn watch_app(bundle: [u8]) -> u64 = "bl_watch_app";
+    fn desktop(mut out: [f32]) -> u64 = "bl_desktop";
+    fn move_window(layout: u64) -> u64 = "bl_move_window";
+    fn cancel_cursor() -> u64 = "bl_cancel_cursor";
+    fn open_app(path: [u8], follow: u64) -> u64 = "bl_open_app";
+    fn sleep() -> u64 = "bl_sleep";
+    fn toggle_appearance() -> u64 = "bl_toggle_appearance";
+    fn relaunch() -> u64 = "bl_relaunch";
+    fn input_target() -> u64 = "bl_input_target";
+    fn insert(text: [u8], change_count: i64) -> u64 = "bl_insert";
+    fn clips_state(generation: u64, paused: u64) -> u64 = "bl_clips_state";
+    fn clips_ignore() -> u64 = "bl_clips_ignore";
+    fn clips_watch(dir: [u8]) -> u64 = "bl_clips_watch";
+    fn recognize(id: [u8], path: [u8]) -> u64 = "bl_recognize";
+    fn board_begin() -> u64 = "bl_board_begin";
+    fn board_text(text: [u8]) -> u64 = "bl_board_text";
+    fn board_data(kind: [u8], path: [u8]) -> u64 = "bl_board_data";
+    fn board_file(path: [u8]) -> u64 = "bl_board_file";
+    fn board_commit() -> i64 = "bl_board_commit";
+    fn clone(from: [u8], to: [u8]) -> u64 = "bl_clone";
+    fn wrap(text: [u8], font: [u8], size: f64, width: f64, mut out: [u32]) -> u64 = "bl_wrap";
+    fn fit(text: [u8], font: [u8], size: f64, width: f64, middle: u64) -> u64 = "bl_fit";
+    fn calm() -> u64 = "bl_calm";
+    fn draw_open(host: u64) -> u64 = "bl_draw_open";
+    fn draw_frame(animation: u64, progress: f32, x: f32, y: f32, w: f32, h: f32, backdrop: u64) -> u64 = "bl_draw_frame";
+    fn draw_layer(host: u64, slot: u64, w: f32, h: f32, scale: f32, records: [f32], led: [u32], pictures: [u8], wait: u64) -> u64 = "bl_draw_layer";
+    fn picture_state(spec: [u8], wait: u64) -> u64 = "bl_picture_state";
+}
+
+pub const SEPARATOR: str = "\x1f"
+
+fn take_text(n: u64) -> str needs { Mac } {
+    let bytes: Vec<u8> = [0u8 for _ in 0..n]
+    let _ = Mac.text(mut bytes)
+    std.text.from_utf8_lossy(bytes)
+}
+
+fn next_event() -> Vec<str> needs { Mac } {
+    let n = Mac.next_event()
+    if n == 0 { return [] }
+    take_text(n).split(SEPARATOR)
+}
+
+fn resource(name: str) -> str needs { Mac } { take_text(Mac.resource_path(name)) }

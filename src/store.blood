@@ -1,0 +1,298 @@
+namespace blood_launcher
+
+const LIFETIME: u64 = 100 * 24 * 60 * 60
+const TEXT_PREVIEW: u64 = 16 * 1024
+const STAGING: str = ".pulse-capture-"
+const IMAGE_TYPES: [str; 3] = ["public.png", "public.jpeg", "public.tiff"]
+const TEXT_TYPES: [str; 4] = ["public.url", "public.rtf", "public.html", "com.apple.flat-rtfd"]
+
+pub struct Store {
+    dir: str = ""
+    clips: Vec<Clip> = []
+    paused: bool = false
+    generation: u64 = 0
+    error: str = ""
+}
+
+fn wall_ns() -> u64 needs { std.sys.Clock } { std.time.wall_ns().to_u64() }
+
+fn wall_seconds() -> u64 needs { std.sys.Clock } { wall_ns() / 1_000_000_000 }
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+fn Content.push_json(c: Content, mut out: std.bytes.Bytes, preview: str) {
+    match c {
+        .Text { value } => {
+            out.push_str("{\"Text\":")
+            std.json.push_str(mut out, value)
+            out.push_str("}")
+        }
+        .Image { name, width, height, bytes, .. } => {
+            out.push_str("{\"Image\":{\"name\":")
+            std.json.push_str(mut out, name)
+            out.push_str(",\"preview\":")
+            std.json.push_str(mut out, preview)
+            out.push_str(",\"width\":$width,\"height\":$height,\"bytes\":$bytes}}")
+        }
+        .Files { paths } => {
+            out.push_str("{\"Files\":[")
+            for i in 0..paths.len() {
+                if i > 0 { out.push_str(",") }
+                std.json.push_str(mut out, paths[i])
+            }
+            out.push_str("]}")
+        }
+    }
+}
+
+fn save_clip(dir: str, c: Clip) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"id\":")
+    std.json.push_str(mut out, c.id)
+    out.push_str(",\"copied\":${c.copied},\"source\":")
+    std.json.push_str(mut out, c.source)
+    out.push_str(",\"app\":")
+    if c.app.is_empty() { out.push_str("null") } else { std.json.push_str(mut out, c.app) }
+    out.push_str(",\"pinned\":${c.pinned},\"ocr\":")
+    std.json.push_str(mut out, c.ocr)
+    out.push_str(",\"content\":")
+    let preview = match c.content { .Image { preview, .. } => preview.clone(), _ => "" }
+    c.content.push_json(mut out, preview)
+    out.push_str(",\"nanos\":${c.nanos},\"long_text\":${c.long_text}}")
+    std.sys.Fs.write_atomic("$dir/entry.json", out.view_of())?
+}
+
+fn parse_content(c: std.json.Cursor, dir: str) -> Option<Content> fails { std.json.Bad } {
+    if c.opt_str("Text")? is .Some(value) { return .Some(.Text { value }) }
+    if c.opt_field("Image")? is .Some(image) {
+        return .Some(.Image {
+            name: image.field("name")?.as_str()?
+            preview: "$dir/preview.png"
+            width: image.field("width")?.as_u64()?
+            height: image.field("height")?.as_u64()?
+            bytes: image.field("bytes")?.as_u64()?
+        })
+    }
+    if c.opt_field("Files")? is .Some(files) {
+        let paths: Vec<str> = []
+        while files.next_elem()? is .Some(path) { paths.push(path.as_str()?) }
+        return .Some(.Files { paths })
+    }
+    .None
+}
+
+fn parse_clip(bytes: Vec<u8>, dir: str) -> Option<Clip> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    let .Some(content) = parse_content(c.field("content")?, dir)? else { return .None }
+    let clip = Clip {
+        id: c.field("id")?.as_str()?
+        copied: c.field("copied")?.as_u64()?
+        nanos: c.u64_or("nanos", 0)?
+        source: c.str_or("source", "")?
+        app: c.opt_str("app")? ?? ""
+        pinned: c.bool_or("pinned", false)?
+        ocr: c.str_or("ocr", "")?
+        content: move content
+        long_text: c.bool_or("long_text", false)?
+    }
+    clip.index()
+    .Some(move clip)
+}
+
+fn is_id(name: str) -> bool {
+    if name.len() != 64 { return false }
+    for i in 0..64 { if hex_digit(name.byte(i)) is .None { return false } }
+    true
+}
+
+fn Store.open(dir: str) -> Store needs { std.sys.Fs, std.sys.Clock } {
+    let s = Store { dir: dir.clone() }
+    try {
+        if !exists(dir) { std.sys.Fs.create_dir_mode(dir, 0o700)? }
+        for entry in std.sys.Fs.list(dir)? {
+            if !(entry.kind is .Dir) { continue }
+            let path = "$dir/${entry.name}"
+            if entry.name.starts_with(STAGING) {
+                std.sys.Fs.remove_tree(path)?
+                continue
+            }
+            if !is_id(entry.name) || !exists("$path/entry.json") { continue }
+            let clip = try { parse_clip(std.sys.Fs.read("$path/entry.json")?, path)? } catch { std.json.Bad { .. } => .None, std.sys.IoError { .. } => .None }
+            if move clip is .Some(c) { if c.id == entry.name { s.clips.push(move c) } }
+        }
+        s.clips.sort_by({ a, b =>
+            if a.copied != b.copied { if a.copied > b.copied { .Less } else { .Greater } } else if a.nanos > b.nanos { .Less } else if a.nanos < b.nanos { .Greater } else { .Equal }
+        })
+        s.paused = exists("$dir/paused")
+    } catch {
+        std.sys.IoError { .. } => { s.error = "Cannot open clipboard history" }
+    }
+    let _ = s.purge()
+    s
+}
+
+fn Store.position(s: Store, id: str) -> Option<u64> {
+    for i in 0..s.clips.len() { if s.clips[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn Store.purge(mut s: Store) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let now = wall_seconds()
+    let before = s.clips.len()
+    while !s.clips.is_empty() {
+        let last = s.clips.len() - 1
+        if less(now, s.clips[last].copied) < LIFETIME { break }
+        try { std.sys.Fs.remove_tree("${s.dir}/${s.clips[last].id}")? } catch { std.sys.IoError { .. } => break }
+        s.clips.truncate(last)
+    }
+    s.clips.len() != before
+}
+
+fn hex(bytes: [u8; 32]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in bytes {
+        std.text.push_byte(mut out, digits.byte((b >> 4).to_u64()))
+        std.text.push_byte(mut out, digits.byte((b & 15).to_u64()))
+    }
+    out
+}
+
+fn Store.insert(mut s: Store, event: Vec<str>) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    if event.len() < 6 { return .None }
+    let staging = event[2].clone()
+    if event[1] != "${s.generation}" || s.paused {
+        std.sys.Fs.remove_tree(staging)?
+        return .None
+    }
+    let formats: Vec<str> = []
+    let content = Content.Files { paths: [] }
+    if event[5] == "text" {
+        content = .Text { value: std.sys.Fs.read_text("$staging/text.txt")? }
+        for kind in TEXT_TYPES { if exists("$staging/$kind") { formats.push(kind.clone()) } }
+    } else if event[5] == "image" && event.len() >= 10 {
+        content = .Image {
+            name: event[6].replace("public.", "Image.")
+            preview: ""
+            width: number(event[7])
+            height: number(event[8])
+            bytes: number(event[9])
+        }
+        formats.push(event[6].clone())
+    } else {
+        content = .Files { paths: [event[i].clone() for i in 6..event.len()] }
+    }
+    let hash = std.hash.Blake3.new()
+    let json = std.bytes.Bytes.new()
+    content.push_json(mut json, "")
+    hash.update(json.view_of())
+    for kind in formats {
+        let bytes = std.sys.Fs.read("$staging/$kind")?
+        let size = std.bytes.Bytes.new()
+        size.push_u64_le(bytes.len())
+        hash.update(std.bytes.of_str(kind))
+        hash.update(size.view_of())
+        hash.update(bytes)
+    }
+    let id = hex(hash.finish())
+    let path = "${s.dir}/$id"
+    let long_text = false
+    let filed = match content {
+        .Image { name, width, height, bytes, .. } => Content.Image { name: name.clone(), preview: "$path/preview.png", width, height, bytes },
+        .Text { value } => {
+            long_text = value.len() > TEXT_PREVIEW
+            if !long_text { std.sys.Fs.remove("$staging/text.txt")? }
+            Content.Text { value: value[0..value.floor_char_boundary(TEXT_PREVIEW)].clone() }
+        }
+        .Files { paths } => Content.Files { paths: paths.clone() },
+    }
+    let now = wall_ns()
+    let clip = Clip { id: id.clone(), copied: now / 1_000_000_000, nanos: now % 1_000_000_000, source: event[3].clone(), app: event[4].clone(), content: move filed, long_text }
+    if s.position(id) is .Some(old) {
+        clip.pinned = s.clips[old].pinned
+        clip.ocr = s.clips[old].ocr.clone()
+        save_clip(path, clip)?
+        std.sys.Fs.remove_tree(staging)?
+        s.clips.retain({ c => c.id != id })
+    } else {
+        save_clip(staging, clip)?
+        std.sys.Fs.rename(staging, path)?
+    }
+    clip.index()
+    let read_text = clip.kind is .Images && clip.ocr.is_empty()
+    s.clips.insert(0, move clip) catch { std.NotFound {} => () }
+    if read_text { .Some(id) } else { .None }
+}
+
+fn number(text: str) -> u64 { std.num.parse_u64(text) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 } }
+
+fn Store.set_ocr(mut s: Store, id: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(i) = s.position(id) else { return }
+    s.clips[i].ocr = text.clone()
+    s.clips[i].index()
+    save_clip("${s.dir}/$id", s.clips[i])?
+}
+
+fn Store.pin(mut s: Store, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(i) = s.position(id) else { return }
+    s.clips[i].pinned = !s.clips[i].pinned
+    save_clip("${s.dir}/$id", s.clips[i])?
+}
+
+fn Store.delete(mut s: Store, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(i) = s.position(id) else { return }
+    std.sys.Fs.remove_tree("${s.dir}/$id")?
+    s.clips.retain({ c => c.id != id })
+    s.generation += 1
+}
+
+fn Store.clear(mut s: Store) needs { std.sys.Fs } fails { std.sys.IoError } {
+    s.generation += 1
+    while !s.clips.is_empty() {
+        let last = s.clips.len() - 1
+        std.sys.Fs.remove_tree("${s.dir}/${s.clips[last].id}")?
+        s.clips.truncate(last)
+    }
+}
+
+fn Store.set_paused(mut s: Store, paused: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if paused { std.sys.write_text("${s.dir}/paused", "")? } else { std.sys.Fs.remove("${s.dir}/paused")? }
+    s.paused = paused
+    s.generation += 1
+}
+
+fn Store.plain(s: Store, i: u64) -> str needs { std.sys.Fs } {
+    let clip = s.clips[i]
+    match clip.content {
+        .Text { value } => {
+            if !clip.long_text { return value.clone() }
+            std.sys.Fs.read_text("${s.dir}/${clip.id}/text.txt") catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        }
+        .Image { .. } => clip.ocr.clone(),
+        .Files { .. } => "",
+    }
+}
+
+fn Store.to_pasteboard(s: Store, i: u64, plain: bool) -> i64 needs { std.sys.Fs, Mac } {
+    let dir = "${s.dir}/${s.clips[i].id}"
+    let _ = Mac.board_begin()
+    if plain {
+        let text = s.plain(i)
+        if text.is_empty() || Mac.board_text(text) == 0 { return -1 }
+        return Mac.board_commit()
+    }
+    match s.clips[i].content {
+        .Files { paths } => for path in paths { let _ = Mac.board_file(path) },
+        .Text { .. } => {
+            let text = s.plain(i)
+            if text.is_empty() || Mac.board_text(text) == 0 { return -1 }
+            for kind in TEXT_TYPES { if exists("$dir/$kind") { let _ = Mac.board_data(kind, "$dir/$kind") } }
+        }
+        .Image { .. } => {
+            let found = false
+            for kind in IMAGE_TYPES { if !found && exists("$dir/$kind") { found = Mac.board_data(kind, "$dir/$kind") == 1 } }
+            if !found { return -1 }
+        }
+    }
+    Mac.board_commit()
+}

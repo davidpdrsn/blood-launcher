@@ -1,0 +1,98 @@
+namespace blood_launcher
+
+const SCORE_MATCH: u64 = 16
+const GAP_START: u64 = 3
+const GAP_EXTENSION: u64 = 1
+const BONUS_BOUNDARY: u64 = 8
+const BONUS_DELIMITER: u64 = 9
+const BONUS_WHITE: u64 = 10
+const BONUS_CAMEL: u64 = 5
+const BONUS_CONSECUTIVE: u64 = 4
+
+@derive(Copy, Eq)
+priv enum Class { White, NonWord, Delimiter, Lower, Upper, Letter, Number }
+
+fn class_of(c: u32) -> Class {
+    if c >= 'a' && c <= 'z' { return .Lower }
+    if c >= 'A' && c <= 'Z' { return .Upper }
+    if c >= '0' && c <= '9' { return .Number }
+    if c == ' ' || (c >= 9 && c <= 13) || c == 0xa0 { return .White }
+    if c == '/' || c == ',' || c == ':' || c == ';' || c == '|' { return .Delimiter }
+    if c < 0xc0 { return .NonWord }
+    .Letter
+}
+
+fn bonus_for(before: Class, class: Class) -> u64 {
+    let word = !(class is .White) && !(class is .NonWord) && !(class is .Delimiter)
+    if word {
+        match before {
+            .White => return BONUS_WHITE,
+            .Delimiter => return BONUS_DELIMITER,
+            .NonWord => return BONUS_BOUNDARY,
+            _ => (),
+        }
+    }
+    if (before is .Lower && class is .Upper) || (!(before is .Number) && class is .Number) { return BONUS_CAMEL }
+    match class { .White => BONUS_WHITE, .NonWord => BONUS_BOUNDARY, _ => 0 }
+}
+
+@derive(Copy)
+struct Cell { score: u64 = 0, bonus: u64 = 0, live: bool = false }
+
+fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+fn fuzzy_score(needle: str, hay: str) -> u64 {
+    let want: Vec<u32> = []
+    for c in needle.chars() { let u: u32 = c; want.push(u) }
+    let folded: Vec<u32> = []
+    for c in std.text.lower(hay).chars() { let u: u32 = c; folded.push(u) }
+    let bonus: Vec<u64> = []
+    let before = Class.White
+    for c in hay.chars() {
+        let class = class_of(c)
+        bonus.push(bonus_for(before, class))
+        before = class
+    }
+    let n = std.num.min(folded.len(), bonus.len())
+    let row: Vec<Cell> = [Cell {} for _ in 0..n]
+    let first = n
+    let i: u64 = 0
+    for j in 0..n {
+        if i < want.len() && folded[j] == want[i] {
+            if i == 0 { first = j }
+            i += 1
+        }
+    }
+    if i < want.len() || want.is_empty() { return 0 }
+    for j in first..n {
+        if folded[j] == want[0] { row[j] = Cell { score: bonus[j] * 2 + SCORE_MATCH, bonus: bonus[j], live: true } }
+    }
+    for k in 1..want.len() {
+        let gap: u64 = 0
+        let last: u64 = 0
+        let cell = Cell {}
+        let started = false
+        for j in 0..n {
+            let old = row[j]
+            let next = Cell {}
+            if j > 0 && started && folded[j] == want[k] { next = step(gap, bonus[j], cell) }
+            row[j] = next
+            gap = std.num.max(less(last, GAP_START), less(gap, GAP_EXTENSION))
+            if old.live { started = true }
+            last = old.score
+            cell = old
+        }
+    }
+    let best: u64 = 0
+    for cell in row { best = std.num.max(best, cell.score) }
+    best
+}
+
+fn step(gap: u64, bonus: u64, cell: Cell) -> Cell {
+    if !cell.live { return Cell { score: gap + bonus + SCORE_MATCH, bonus, live: true } }
+    let run = std.num.max(cell.bonus, BONUS_CONSECUTIVE)
+    if bonus >= BONUS_BOUNDARY && bonus > run { run = bonus }
+    let joined = cell.score + std.num.max(run, bonus)
+    let skipped = gap + bonus
+    if joined > skipped { Cell { score: joined + SCORE_MATCH, bonus: run, live: true } } else { Cell { score: skipped + SCORE_MATCH, bonus, live: true } }
+}

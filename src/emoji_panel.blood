@@ -1,0 +1,77 @@
+namespace blood_launcher
+
+const CELL: f32 = 48.0
+const GRID: f32 = 480.0
+const EMOJI_WIDTH: f32 = 504.0
+const EMOJI_BODY: f32 = 344.0
+
+fn Picker.grid_height(p: Picker) -> f32 { if p.recent_count > 0 { CELL * 4.0 } else { CELL * 5.0 } }
+
+fn Canvas.emoji(mut c: Canvas, s: App) {
+    c.panel = Rect.at(48.0, 37.0, EMOJI_WIDTH, FIELD_HEIGHT + GAP + EMOJI_BODY)
+    c.field(s, EMOJI_WIDTH)
+    c.field_edge(EMOJI_WIDTH)
+    let body = Rect.at(48.0, 107.0, EMOJI_WIDTH, EMOJI_BODY)
+    c.shell(body, 24.0)
+    let .Some(current) = s.picker.current() else {
+        c.label(Label { at: body, text: "No matching emoji", size: 16.0, face: MEDIUM, ink: QUIET, side: .Center })
+        return
+    }
+    let start = s.picker.recent_count
+    let heading = if start > 0 { "Recently used" } else if s.field.value.trim().is_empty() { "All emoji" } else { "Results" }
+    c.label(Label { at: Rect.at(70.0, 107.0, 300.0, 38.0), text: heading, size: 14.0, face: MEDIUM, ink: 0xe3e3e5 })
+    let top: f32 = 153.0
+    if start > 0 {
+        for index in 0..start { c.cell(s, index, 60.0 + index.to_f32() * CELL, 145.0) }
+        top = 201.0
+    }
+    let height = s.picker.grid_height()
+    c.scroll(Rect.at(60.0, top, GRID, height))
+    for row in 0..s.picker.rows() {
+        let y = top + row.to_f32() * CELL - s.scroll
+        if y + CELL <= top || y >= top + height { continue }
+        for column in 0..COLUMNS {
+            let index = start + row * COLUMNS + column
+            if index < s.picker.results.len() { c.cell(s, index, 60.0 + column.to_f32() * CELL, y) }
+        }
+    }
+    c.window = 0
+    let footer: f32 = 403.0
+    c.fill(Rect.at(63.0, footer, GRID - 6.0, 0.5), 0.0, PURE, 0.17)
+    if !s.error.is_empty() {
+        c.label(Label { at: Rect.at(68.0, footer, GRID - 16.0, 48.0), text: s.error.clone(), size: 13.0, face: MEDIUM, ink: ORANGE })
+        return
+    }
+    let toned = s.picker.has_tones(current)
+    c.label(Label { at: Rect.at(68.0, footer, if toned { 208.0 } else { 292.0 }, 48.0), text: capitalized(s.picker.name(current)), size: 14.0, face: MEDIUM, ink: WHITE })
+    if toned { c.label(Label { at: Rect.at(272.0, footer, 80.0, 48.0), text: "Tab for tone", size: 12.0, ink: 0xaaaaae, side: .Right, cut: .Never }) }
+    let ink: u32 = 0xe3e3e5
+    let copy = Rect.at(364.0, footer + 8.0, 82.0, 32.0)
+    c.label(Label { at: Rect.at(369.8, copy.y, 40.0, 32.0), text: "Copy", size: 13.0, face: MEDIUM, ink, cut: .Never })
+    c.label(Label { at: Rect.at(407.3, copy.y, 16.0, 32.0), text: "⌘", size: 13.0, face: MEDIUM, ink, cut: .Never })
+    c.arrow(425.3, copy.y + 9.0, ink)
+    c.area(Area { at: copy, name: "Copy", msg: .Emoji { insert: false }, radius: 10.0, glow: 0.08 })
+    let insert = Rect.at(450.0, footer + 8.0, 82.0, 32.0)
+    c.label(Label { at: Rect.at(461.5, insert.y, 40.0, 32.0), text: "Insert", size: 13.0, face: MEDIUM, ink, cut: .Never })
+    c.arrow(504.6, insert.y + 9.0, ink)
+    c.area(Area { at: insert, name: "Insert", msg: .Emoji { insert: true }, radius: 10.0, glow: 0.08 })
+}
+
+fn Canvas.cell(mut c: Canvas, s: App, index: u64, x: f32, y: f32) {
+    let glyph = s.picker.results[index].clone()
+    let at = Rect.at(x, y, CELL, CELL)
+    let selected = index == s.picker.selected
+    if selected { c.fill(at, 12.0, 0x39393d) }
+    c.picture(FIT, Rect.centered(32.0, 32.0, at), 0.0, "glyph:64:$glyph")
+    c.area(Area { at, name: s.picker.name(glyph), msg: .Pick { index }, radius: 12.0, glow: if selected { 0.0 } else { 0.085 } })
+}
+
+fn capitalized(name: str) -> str {
+    if name.is_empty() { return "" }
+    let first = name.byte(0)
+    if first < 'a' || first > 'z' { return name.clone() }
+    let out = ""
+    std.text.push_byte(mut out, first - 32)
+    out.push(name[1..name.len()].clone())
+    out
+}

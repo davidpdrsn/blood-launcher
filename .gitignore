@@ -1,0 +1,6 @@
+.direnv/
+.blood/
+result
+target/
+.agents/skills/blood
+/blood_launcher
