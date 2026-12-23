@@ -2,6 +2,7 @@ namespace blood_launcher
 
 pub extern service Mac {
     fn now() -> u64 = "bl_now";
+    fn set_clock(now: u64) -> u64 = "bl_set_clock";
     fn open(host: u64) -> u64 = "bl_open";
     fn text(mut out: [u8]) -> u64 = "bl_text";
     fn events() -> i32 = "bl_events";

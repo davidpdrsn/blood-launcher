@@ -415,8 +415,15 @@ uint64_t bl_calm(void) {
     return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
 }
 
+static uint64_t g_clock;
+
 uint64_t bl_now(void) {
-    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    return g_clock ? g_clock : clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+uint64_t bl_set_clock(uint64_t now) {
+    g_clock = now;
+    return 1;
 }
 
 uint64_t bl_sleep(void) {

@@ -21,7 +21,7 @@ fn App.fixtures(mut s: App) {
         fixture(now, 1, 2, finder, .Files { paths: ["/Samples/Field notes.pdf"] }),
         fixture(now, 2, 5, finder, .Files { paths: ["/Samples/Field notes.pdf", "/Samples/Dunes.png", "/Samples/demo.json"] }),
         fixture(now, 3, 8, "/Applications/Slack.app", .Text { value: "Use the sunset version for Friday's demo. I'll bring the prints." }),
-        fixture(now, 4, 16, "/System/Cryptexes/App/System/Applications/Safari.app", .Text { value: "https://github.com/anomalyco/rune" }),
+        fixture(now, 4, 16, "/System/Cryptexes/App/System/Applications/Safari.app", .Text { value: "https://github.com/davidpdrsn/blood-launcher" }),
         fixture(now, 5, 24, "/System/Applications/Utilities/Digital Color Meter.app", .Text { value: "#FF723E" }),
         fixture(now, 6, 60, "/System/Applications/Mail.app", .Text { value: "studio@example.com" }),
     ]

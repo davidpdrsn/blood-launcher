@@ -32,6 +32,9 @@ fn App.setup(mut s: App) needs { Mac, std.sys.Host } fails { std.sys.IoError } {
     let _ = Mac.clips_watch(s.store.dir)
 }
 
+const FRAME: u64 = 16_666_667
+const FRAME_TURNS: u64 = 5
+
 fn option(name: str) -> str needs { std.sys.Env } {
     let args = std.os.args()
     for i in 0..args.len() { if args[i] == name && i + 1 < args.len() { return args[i + 1].clone() } }
@@ -80,6 +83,16 @@ fn run(move s: App, snap: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Host } 
     let steps = std.text.split_whitespace(option("--play"))
     let played: u64 = 0
     let settled: u64 = 0
+    let record = option("--record")
+    let recording = !record.is_empty()
+    let clock: u64 = 1_000_000_000
+    let due = clock
+    let frame: u64 = 0
+    if recording {
+        let _ = Mac.set_clock(clock)
+        s.phase = .Hidden
+        s.visibility = 0.0
+    }
     while r.next(
         mut s,
         { s, mut sh =>
@@ -130,15 +143,49 @@ fn run(move s: App, snap: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Host } 
             s.scale = info.scale
             s.stale = true
         }
-        if !s.demo { s.animate(Mac.now()) }
+        if !s.demo || recording { s.animate(Mac.now()) }
         if s.stale && !(s.phase is .Hidden) { s.refresh() }
         let p = s.canvas.panel
-        let _ = Mac.draw_frame(s.animation, s.visibility, p.x, p.y, p.w, p.h, if s.demo { 1 } else { 0 })
+        let _ = Mac.draw_frame(s.animation, s.visibility, p.x, p.y, p.w, p.h, if s.demo && !recording { 1 } else { 0 })
         if s.moving() || turns == 0 { r.invalidate(.Panel) }
         turns += 1
         if s.demo {
             r.invalidate(.Panel)
             if turns == 1 && !steps.is_empty() { let _ = r.with_window(.Panel) { mut w => { let _ = w.post_event(ui.engine.EV_FOCUS, 0, 0, 0) } } }
+            if recording {
+                if turns % FRAME_TURNS == 0 {
+                    clock += FRAME
+                    let _ = Mac.set_clock(clock)
+                    while played < steps.len() && clock >= due {
+                        let step = steps[played].clone()
+                        if step.starts_with("wait:") {
+                            due += number(step[5..step.len()]) * 1_000_000
+                        } else if step.starts_with("show:") {
+                            s.show(match step { "show:emoji" => .Emoji, "show:clipboard" => .Clipboard, _ => .Launcher })
+                            s.calm = false
+                            s.stale = true
+                            let _ = r.with_window(.Panel) { mut w => { let _ = w.post_event(ui.engine.EV_FOCUS, 0, 0, 0) } }
+                        } else {
+                            let _ = r.with_window(.Panel) { mut w => play(w, step) }
+                        }
+                        played += 1
+                    }
+                }
+                if turns % FRAME_TURNS == FRAME_TURNS - 1 {
+                    frame += 1
+                    if !(s.phase is .Hidden) {
+                        let done = false
+                        let _ = r.with_window(.Panel) { mut w => done = w.screenshot("$record/${10000 + frame}.png") }
+                        if !done {
+                            std.sys.Stdio.eprintln("Cannot save a frame in $record")
+                            return 1
+                        }
+                    }
+                    if played == steps.len() && clock >= due { return 0 }
+                }
+                r.wake_now()
+                continue
+            }
             if turns % 4 == 0 && played < steps.len() {
                 let _ = r.with_window(.Panel) { mut w => play(w, steps[played]) }
                 played += 1
