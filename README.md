@@ -6,6 +6,10 @@
 
 A keyboard launcher for macOS, written in [Blood](https://blood-lang.org/). It finds apps and commands, picks emoji and keeps a clipboard history.
 
+<p align="center">
+  <img src="docs/launcher.png" width="534" alt="The launcher with results for the letter s">
+</p>
+
 | Shortcut | Opens |
 | --- | --- |
 | ⌘Space | The launcher. The menu bar icon offers other shortcuts. |
@@ -15,6 +19,14 @@ A keyboard launcher for macOS, written in [Blood](https://blood-lang.org/). It f
 Clicking the Dock icon opens the launcher too. Apps you install or remove appear in or leave the results within a few seconds.
 
 Besides apps, the launcher finds commands that move the front window to the left half, the right half, the center or the full screen, switch between Light and Dark appearance, start the screen saver and put the Mac to sleep.
+
+<p align="center">
+  <img src="docs/emoji.png" width="560" alt="The emoji picker">
+</p>
+
+<p align="center">
+  <img src="docs/clipboard.png" width="800" alt="The clipboard history with a preview of an image">
+</p>
 
 Settings and the clipboard history are in `~/Library/Application Support/Blood Launcher`.
 
