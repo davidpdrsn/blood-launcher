@@ -4,7 +4,6 @@
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <Vision/Vision.h>
-#import <objc/runtime.h>
 #import <sys/clonefile.h>
 #import <sys/stat.h>
 #import "launcher.h"
@@ -83,17 +82,10 @@ uint64_t bl_resource_path(const uint8_t *name, uint64_t len) {
 
 static NSString *const PRODUCT = @"Blood Launcher";
 
-@interface BloodLauncherPolicy : NSObject
+@interface BloodLauncherTarget : NSObject
 @end
 
-@implementation BloodLauncherPolicy
-+ (void)load {
-    Method method = class_getInstanceMethod(NSApplication.class, @selector(setActivationPolicy:));
-    BOOL (*original)(id, SEL, NSApplicationActivationPolicy) = (void *)method_getImplementation(method);
-    method_setImplementation(method, imp_implementationWithBlock(^BOOL(id app, NSApplicationActivationPolicy policy) {
-        return original(app, @selector(setActivationPolicy:), policy == NSApplicationActivationPolicyRegular ? NSApplicationActivationPolicyAccessory : policy);
-    }));
-}
+@implementation BloodLauncherTarget
 - (void)menu:(NSMenuItem *)item {
     bl_emit(@[ @"menu", item.representedObject ]);
 }
@@ -102,7 +94,7 @@ static NSString *const PRODUCT = @"Blood Launcher";
 }
 @end
 
-static BloodLauncherPolicy *g_target;
+static BloodLauncherTarget *g_target;
 
 uint64_t bl_open(uint64_t host) {
     @autoreleasepool {
@@ -122,7 +114,7 @@ uint64_t bl_open(uint64_t host) {
         window.contentView.layer.backgroundColor = NSColor.clearColor.CGColor;
         window.contentView.layer.cornerRadius = 0;
         window.contentView.layer.borderWidth = 0;
-        if (!g_target) g_target = [BloodLauncherPolicy new];
+        if (!g_target) g_target = [BloodLauncherTarget new];
         [NSAppleEventManager.sharedAppleEventManager setEventHandler:g_target andSelector:@selector(reopen:reply:) forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
         return 1;
     }
@@ -132,7 +124,7 @@ static NSStatusItem *g_status;
 
 uint64_t bl_menu(const uint8_t *bytes, uint64_t len) {
     @autoreleasepool {
-        if (!g_target) g_target = [BloodLauncherPolicy new];
+        if (!g_target) g_target = [BloodLauncherTarget new];
         if (!g_status) {
             g_status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
             NSImage *image = [[NSImage alloc] initWithContentsOfFile:bl_resource(@"Return@2x.png")];
@@ -233,6 +225,22 @@ uint64_t bl_watch_app(const uint8_t *bytes, uint64_t len) {
             }];
         }
         return [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle].count;
+    }
+}
+
+static void on_folders(ConstFSEventStreamRef stream, void *info, size_t count, void *paths, const FSEventStreamEventFlags *flags, const FSEventStreamEventId *ids) {
+    bl_emit(@[ @"folders" ]);
+}
+
+uint64_t bl_watch_folders(const uint8_t *bytes, uint64_t len) {
+    @autoreleasepool {
+        static FSEventStreamRef stream;
+        if (stream) return 1;
+        NSArray *folders = [bl_string(bytes, len) componentsSeparatedByString:@"\n"];
+        stream = FSEventStreamCreate(NULL, on_folders, NULL, (__bridge CFArrayRef)folders, kFSEventStreamEventIdSinceNow, 1, kFSEventStreamCreateFlagWatchRoot);
+        if (!stream) return 0;
+        FSEventStreamSetDispatchQueue(stream, dispatch_queue_create("folders", DISPATCH_QUEUE_SERIAL));
+        return FSEventStreamStart(stream);
     }
 }
 

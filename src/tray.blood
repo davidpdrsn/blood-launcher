@@ -114,6 +114,7 @@ fn App.take_events(mut s: App) needs { Mac, std.sys.Host } {
                 s.register_shortcuts()
                 s.refresh_menu()
             }
+            "folders" => s.reload_apps(),
             "appearance" => s.appearance_changed(if event.len() > 1 { event[1] } else { "" }),
             "ocr" => {
                 s.store.set_ocr(event[1], event[2]) catch { std.sys.IoError { .. } => () }

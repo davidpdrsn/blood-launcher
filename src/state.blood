@@ -326,6 +326,27 @@ fn App.launch(mut s: App) needs { Mac, std.sys.Host } {
     s.close()
 }
 
+fn App.watch_apps(mut s: App) needs { Mac, std.sys.Fs, std.sys.Env } {
+    let _ = Mac.watch_folders(std.text.join(app_folders(), "\n"))
+    s.search = Search.new(installed())
+}
+
+fn App.reload_apps(mut s: App) needs { Mac, std.sys.Fs, std.sys.Env } {
+    let _ = Mac.forget_icons()
+    let actions = actions_for(installed())
+    if actions == s.search.actions { return }
+    let listing = s.mode is .Launcher
+    let chosen: Option<Action> = if listing && s.selected < s.hits.len() { .Some(s.search.actions[s.hits[s.selected]].clone()) } else { .None }
+    s.search.actions = move actions
+    if !listing { return }
+    s.hits = s.search.matches(s.field.value)
+    s.selected = std.num.min(s.selected, less(s.hits.len(), 1))
+    if chosen is .Some(action) {
+        for i in 0..s.hits.len() { if s.search.actions[s.hits[i]] == action { s.selected = i } }
+    }
+    s.first_visible = std.num.min(s.selected, std.num.max(std.num.min(s.first_visible, less(s.hits.len(), ROWS)), less(s.selected, ROWS - 1)))
+}
+
 fn App.remember(mut s: App, action: Action) needs { std.sys.Host } {
     s.search.remember(s.field.value, action)
     if s.demo { return }

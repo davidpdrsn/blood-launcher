@@ -11,6 +11,8 @@ pub extern service Mac {
     fn hotkey(id: u64, code: u64, mods: u64) -> i32 = "bl_hotkey";
     fn hotkeys_clear() -> u64 = "bl_hotkeys_clear";
     fn watch_app(bundle: [u8]) -> u64 = "bl_watch_app";
+    fn watch_folders(paths: [u8]) -> u64 = "bl_watch_folders";
+    fn forget_icons() -> u64 = "bl_forget_icons";
     fn desktop(mut out: [f32]) -> u64 = "bl_desktop";
     fn move_window(layout: u64) -> u64 = "bl_move_window";
     fn cancel_cursor() -> u64 = "bl_cancel_cursor";

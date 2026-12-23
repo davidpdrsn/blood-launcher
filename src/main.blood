@@ -24,7 +24,7 @@ fn App.setup(mut s: App) needs { Mac, std.sys.Host } fails { std.sys.IoError } {
     let shortcut = load_text("${s.dir}/shortcut.txt").trim().clone()
     if shortcut.is_empty() { std.sys.write_text("${s.dir}/shortcut.txt", "cmd+space\n")? } else { s.shortcut = move shortcut }
     s.animation = animation_named(load_text("${s.dir}/animation.txt")) ?? HALO
-    s.search = Search.new(installed(home))
+    s.watch_apps()
     s.search.load("${s.dir}/history.json")
     s.picker.load_recent(load_text("${s.dir}/$RECENT_FILE"))
     s.store = Store.open("${s.dir}/clipboard")
@@ -53,7 +53,7 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("Unknown scene: $scene")
             return 2
         } else if scene == "installed" {
-            s.search = Search.new(installed(std.sys.Env.var("HOME") ?? ""))
+            s.watch_apps()
             s.filter()
         }
         if s.demo {

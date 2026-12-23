@@ -6,13 +6,14 @@ fn part(parts: Vec<str>, i: u64) -> i32 {
     if text.starts_with("-") { 0 - number(text[1..text.len()]).to_i32() } else { number(text).to_i32() }
 }
 
-fn play(w: ui.Window, step: str) needs { ui.WindowHost, std.sys.Stdio } {
+fn play(w: ui.Window, step: str) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock } {
     let parts = step.split(":")
     if parts.len() < 2 { return }
     let (a, b) = (part(parts, 1), part(parts, 2))
     match parts[0] {
         "type" => for ch in parts[1].replace("_", " ").chars() { let _ = w.post_event(ui.engine.EV_TEXT, 0, 0, ch.to_i32()) },
         "key" => { let _ = w.post_event(ui.engine.EV_KEY, a.to_u32(), b, 0) }
+        "wait" => std.time.sleep(std.time.millis(a.to_i64())),
         "move" => { let _ = w.post_event(ui.engine.EV_MOVE, 0, a * 16, b * 16) }
         "click" => {
             let _ = w.post_event(ui.engine.EV_MOVE, 0, a * 16, b * 16)

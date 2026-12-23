@@ -1,6 +1,10 @@
+<p align="center">
+  <img src="docs/icon.png" width="128" alt="Blood Launcher icon">
+</p>
+
 # Blood Launcher
 
-A keyboard launcher for macOS, written in [Blood](https://blood-lang.org/). It is a port of Pulse and finds apps and commands, picks emoji and keeps a clipboard history.
+A keyboard launcher for macOS, written in [Blood](https://blood-lang.org/). It finds apps and commands, picks emoji and keeps a clipboard history.
 
 | Shortcut | Opens |
 | --- | --- |
@@ -8,14 +12,21 @@ A keyboard launcher for macOS, written in [Blood](https://blood-lang.org/). It i
 | ⌘\ | Clipboard history |
 | ⌃⌘Space | Emoji picker |
 
-Pulse uses the same shortcuts. While Pulse runs, Blood Launcher leaves them to it, and takes them over once you quit Pulse.
+Clicking the Dock icon opens the launcher too. Apps you install or remove appear in or leave the results within a few seconds.
 
-The first launch copies Pulse's clipboard history, recent emoji and settings to `~/Library/Application Support/Blood Launcher`. Pulse's own files stay as they are.
+Besides apps, the launcher finds commands that move the front window to the left half, the right half, the center or the full screen, switch between Light and Dark appearance, start the screen saver and put the Mac to sleep.
+
+Settings and the clipboard history are in `~/Library/Application Support/Blood Launcher`.
 
 ## Building
 
-`nix develop` or `direnv allow` puts Blood 0.0.19 on the path. The app also needs Xcode for its icon and its Objective-C, and macOS 15.
+You need macOS 15, Xcode, [just](https://just.systems/) and Blood 0.0.19.
 
 ```sh
-just install
+just build
+just render apps
 ```
+
+`just render` draws a panel to `target/captures/` without opening a window.
+
+`just install` builds the release app, signs it and puts it in `/Applications`. Change `identity` in the `justfile` to your own signing certificate first.

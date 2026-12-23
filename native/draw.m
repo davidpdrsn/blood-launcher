@@ -188,6 +188,18 @@ static id picture(NSString *spec, bool wait) {
     return nil;
 }
 
+uint64_t bl_forget_icons(void) {
+    @autoreleasepool {
+        for (NSString *spec in g_picture_order.copy) {
+            if (![spec hasPrefix:@"icon:"]) continue;
+            g_picture_total -= picture_bytes(g_pictures[spec]);
+            [g_pictures removeObjectForKey:spec];
+            [g_picture_order removeObject:spec];
+        }
+        return 1;
+    }
+}
+
 uint64_t bl_picture_state(const uint8_t *bytes, uint64_t len, uint64_t wait) {
     @autoreleasepool {
         id found = picture(bl_string(bytes, len), wait);

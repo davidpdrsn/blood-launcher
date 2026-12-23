@@ -113,13 +113,15 @@ fn Hit.order(a: Hit, b: Hit) -> Ordering {
     if a.index < b.index { .Less } else { .Greater }
 }
 
-fn Search.new(apps: Vec<str>) -> Search {
+fn Search.new(apps: Vec<str>) -> Search { Search { actions: actions_for(apps) } }
+
+fn actions_for(apps: Vec<str>) -> Vec<Action> {
     let actions: Vec<Action> = [.App { path: path.clone() } for path in apps]
     for layout in LAYOUTS { actions.push(.Window { layout }) }
     actions.push(.ToggleAppearance)
     actions.push(.ScreenSaver)
     actions.push(.Sleep)
-    Search { actions }
+    actions
 }
 
 fn Search.remember(mut s: Search, query: str, action: Action) {
@@ -174,12 +176,14 @@ fn Search.save(s: Search, path: str) needs { std.sys.Fs } fails { std.sys.IoErro
     std.sys.Fs.write_atomic(path, out.view_of())?
 }
 
-fn installed(home: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+fn app_folders() -> Vec<str> needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    ["$home/Applications", "/Applications", "/System/Applications", "/System/Library/CoreServices/Applications"]
+}
+
+fn installed() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let found: Vec<str> = []
-    scan("$home/Applications", mut found)
-    scan("/Applications", mut found)
-    scan("/System/Applications", mut found)
-    scan("/System/Library/CoreServices/Applications", mut found)
+    for folder in app_folders() { scan(folder, mut found) }
     found.push("/System/Library/CoreServices/Finder.app")
     found.sort()
     let own = std.sys.Env.arg(0) ?? ""
